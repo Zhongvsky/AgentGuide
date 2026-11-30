@@ -14,6 +14,7 @@ Day 19: 第 3 周进阶 - Context Engineering 与轻量会话持久化
 """
 
 import os
+import pathlib
 import sys
 import json
 import time
@@ -114,9 +115,23 @@ def truncate_tool_output(
       且最终返回字符串长度必须 <= max_chars（当 max_chars 极小时也应安全不越界）。
     """
     # TODO 1: 实现首尾保留截断策略
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请实现 truncate_tool_output！完成后删除本行。"
+    if len(raw_output) <= max_chars:
+        return raw_output
+
+    truncated_hint = (
+        f"\n...工具输出过长，中间部分约{len(raw_output)-max_chars}被截断...\n"
     )
+
+    if max_chars < len(truncated_hint):
+        return raw_output[:max_chars]
+
+    head_limit = int((max_chars - len(truncated_hint)) * head_ratio)
+    tail_limit = max_chars - len(truncated_hint) - head_limit
+
+    head = raw_output[:head_limit]
+    tail = raw_output[-tail_limit:] if tail_limit > 0 else ""
+
+    return head + truncated_hint + tail
 
 
 # ==========================================
@@ -144,9 +159,78 @@ def manage_context_window(
       且最终消息列表应尽量贴合 token_budget 约束、顺序保持时间先后、且不得产生孤立 tool 消息。
     """
     # TODO 2: 实现协议安全的上下文裁剪与摘要
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 manage_context_window！完成后删除本行。"
-    )
+
+    estimate_total_tokens(messages)
+    if estimate_total_tokens(messages) <= token_budget:
+        return messages
+
+    msgs = list(messages)
+
+    message_system = None
+    tokens_system = 0
+    if msgs and msgs[0]["role"] == "system":
+        message_system = msgs[0]
+        tokens_system = estimate_message_tokens(msgs[0])
+        msgs.pop(0)
+
+    message_units = []
+    unit_idx = 0
+
+    for message_idx in range(len(msgs)):
+        message = msgs[message_idx]
+
+        if message["role"] == "assistant" and bool(message.get("tool_calls")):
+            message_units.append([message])
+
+        elif message["role"] == "tool":
+            try:
+                message_units[unit_idx].append(message)
+            except Exception as e:
+                raise str(e)
+
+            if len(message_units[unit_idx]) - 1 == len(
+                message_units[unit_idx][0]["tool_calls"]
+            ):
+                unit_idx += 1
+        else:
+            message_units.append([message])
+            unit_idx += 1
+
+    tokens_accu = 0
+    messages_retain = []
+    for idx, message_unit in enumerate(message_units[::-1]):  # message_unit is List
+
+        if not messages_retain:
+            messages_retain += message_unit[::-1]
+            tokens_accu += estimate_total_tokens(message_unit)
+            continue
+
+        if (
+            tokens_system + tokens_accu + estimate_total_tokens(message_unit)
+            > token_budget * 0.85  # Reserve space for compression
+        ):
+            break
+
+        else:
+            messages_retain += message_unit[::-1]
+            tokens_accu += estimate_total_tokens(message_unit)
+
+    messages_retain = messages_retain[::-1]
+    messages_compact = []
+    if idx > 0:
+        for msg_u in message_units[:-idx]:
+            messages_compact += msg_u
+
+    if summarizer:
+        summary = summarizer(messages_compact)
+    else:
+        summary = "[Warnning] Parts of oldder messages are dumped."
+    message_summary = {"role": "system", "content": summary}
+
+    if message_system:
+        return [message_system, message_summary] + messages_retain
+    else:
+        return [message_summary] + messages_retain
 
 
 # ==========================================
@@ -168,21 +252,50 @@ class SessionStore:
 
     def __init__(self, db_path: str) -> None:
         # TODO 3a: 初始化 SQLite 连接与表结构
-        raise NotImplementedError(
-            "【关卡 3 待实现】：请实现 SessionStore.__init__！完成后删除本行。"
-        )
+        self.db_path = db_path
+        pathlib.Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db_path) as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                    CREATE TABLE IF NOT EXISTS session_contexts (
+                        session_id TEXT PRIMARY KEY,
+                        messages_json TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    ) 
+                    """)
+        conn.close()
 
     def save_session(self, session_id: str, messages: List[Dict[str, Any]]) -> None:
         # TODO 3b: 幂等写入/更新会话记录
-        raise NotImplementedError(
-            "【关卡 3 待实现】：请实现 SessionStore.save_session！完成后删除本行。"
-        )
+        with sqlite3.connect(self.db_path) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                        INSERT INTO session_contexts 
+                        (session_id, messages_json, updated_at) VALUES (?, ?, ?) 
+                        ON CONFLICT(session_id) 
+                        DO UPDATE SET messages_json = excluded.messages_json, updated_at = excluded.updated_at
+                    """,
+                (session_id, json.dumps(messages, ensure_ascii=False), time.time()),
+            )
+        conn.close()
 
     def load_session(self, session_id: str) -> List[Dict[str, Any]]:
         # TODO 3c: 读取会话记录（不存在返回 []）
-        raise NotImplementedError(
-            "【关卡 3 待实现】：请实现 SessionStore.load_session！完成后删除本行。"
-        )
+        with sqlite3.connect(self.db_path) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                        SELECT messages_json FROM session_contexts WHERE session_id = ?
+                    """,
+                (session_id,),
+            )
+            row = cur.fetchone()
+        conn.close()
+        if row:
+            return json.loads(row[0])
+        else:
+            return []
 
 
 # ==========================================
@@ -208,7 +321,9 @@ if __name__ == "__main__":
     assert "[ISP_DUMP_START]" in truncated, "截断后丢失头部关键标志"
     assert "[ISP_DUMP_SUMMARY]" in truncated, "截断后丢失尾部关键汇总"
     assert "截断" in truncated or "omitted" in truncated.lower(), "缺少截断提示信息"
-    print(f"✅ 关卡 1 通过：原始 {len(huge_dump)} 字符 -> 截断后 {len(truncated)} 字符（首尾完整保留）")
+    print(
+        f"✅ 关卡 1 通过：原始 {len(huge_dump)} 字符 -> 截断后 {len(truncated)} 字符（首尾完整保留）"
+    )
 
     # ------------------------------------------
     # 测试 2：协议安全的上下文窗口裁剪与摘要
@@ -217,9 +332,18 @@ if __name__ == "__main__":
     print("🔍 【测试 2：协议安全的上下文窗口裁剪与摘要】")
     sample_messages: List[Dict[str, Any]] = [
         {"role": "system", "content": "你是严谨的 ISP 算法诊断助手。"},
-        {"role": "user", "content": "SA8155 昨晚夜景人像出现严重 Halo 光晕，帮我初步分析可能原因。"},
-        {"role": "assistant", "content": "Halo 通常与 FGF 引导滤波半径过大或边缘权重过高有关，需要查看寄存器配置。"},
-        {"role": "user", "content": "请帮我调用工具检查 FGF 的 guide_radius 基线和最新报错日志。"},
+        {
+            "role": "user",
+            "content": "SA8155 昨晚夜景人像出现严重 Halo 光晕，帮我初步分析可能原因。",
+        },
+        {
+            "role": "assistant",
+            "content": "Halo 通常与 FGF 引导滤波半径过大或边缘权重过高有关，需要查看寄存器配置。",
+        },
+        {
+            "role": "user",
+            "content": "请帮我调用工具检查 FGF 的 guide_radius 基线和最新报错日志。",
+        },
         {
             "role": "assistant",
             "content": "",
@@ -227,12 +351,22 @@ if __name__ == "__main__":
                 {
                     "id": "call_001",
                     "type": "function",
-                    "function": {"name": "lookup_isp_param_baseline", "arguments": '{"module_name": "FGF", "param_name": "guide_radius"}'},
+                    "function": {
+                        "name": "lookup_isp_param_baseline",
+                        "arguments": '{"module_name": "FGF", "param_name": "guide_radius"}',
+                    },
                 }
             ],
         },
-        {"role": "tool", "tool_call_id": "call_001", "content": '{"safe_range": [2.0, 5.0], "recommended": 4.0}'},
-        {"role": "assistant", "content": "基线核查完成，建议将 guide_radius 回调至 4.0 px。"},
+        {
+            "role": "tool",
+            "tool_call_id": "call_001",
+            "content": '{"safe_range": [2.0, 5.0], "recommended": 4.0}',
+        },
+        {
+            "role": "assistant",
+            "content": "基线核查完成，建议将 guide_radius 回调至 4.0 px。",
+        },
     ]
     full_tokens = estimate_total_tokens(sample_messages)
     tight_budget = int(full_tokens * 0.72)
@@ -241,11 +375,16 @@ if __name__ == "__main__":
         token_budget=tight_budget,
         summarizer=mock_history_summarizer,
     )
-    assert managed[0]["role"] == "system" and "ISP" in managed[0]["content"], "主 system 消息必须保留在首位"
-    assert validate_tool_call_pairing(managed), "裁剪后破坏了 tool_calls 与 tool 的成对协议！"
-    assert any("历史" in m.get("content", "") or "压缩" in m.get("content", "") for m in managed), (
-        "淘汰早期消息后未注入摘要消息"
-    )
+    assert (
+        managed[0]["role"] == "system" and "ISP" in managed[0]["content"]
+    ), "主 system 消息必须保留在首位"
+    assert validate_tool_call_pairing(
+        managed
+    ), "裁剪后破坏了 tool_calls 与 tool 的成对协议！"
+    assert any(
+        "历史" in m.get("content", "") or "压缩" in m.get("content", "")
+        for m in managed
+    ), "淘汰早期消息后未注入摘要消息"
     assert len(managed) < len(sample_messages) + 1, "未实际淘汰超预算早期消息"
     print(
         f"✅ 关卡 2 通过：原始 {len(sample_messages)} 条（~{full_tokens} tokens）-> "
@@ -264,7 +403,9 @@ if __name__ == "__main__":
 
         store1.save_session("isp_case_42", managed)
         # 幂等覆盖更新测试
-        updated_msgs = managed + [{"role": "user", "content": "收到，我先改成 4.0 复测。"}]
+        updated_msgs = managed + [
+            {"role": "user", "content": "收到，我先改成 4.0 复测。"}
+        ]
         store1.save_session("isp_case_42", updated_msgs)
 
         # 模拟进程重启：新建实例读取

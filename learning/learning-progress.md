@@ -11,10 +11,10 @@
 
 ## 当前状态
 
-- **next_day**: 20（下一个待下发的学习日）
+- **next_day**: 21（下一个待下发的学习日）
 - **next_day 锁定**: 否（设为「是」时忽略自动推进，用于暂停或跳级）
-- **已下发学习日数**: 19
-- **已完成学习日数**: 18（Day 1-18，OpenAI 原生 Function Calling 与 Pydantic 结构化抽取闭环全通）
+- **已下发学习日数**: 20
+- **已完成学习日数**: 19（Day 1-19，Context Engineering 截断、原子组裁剪摘要与 SQLite 持久化闭环全通）
 - **连续未完成**: 0
 - **待下发草稿**: 无
 - **路线图**: learning/learning-roadmap.md
@@ -44,7 +44,8 @@
 | 16 | 2026-11-25 周三 | 自定义工具开发与 Tool Calling | ①@tool 装饰器轻量级封装 ②继承 BaseTool 深度定制与异常自愈 ③原生 Tool Calling 端到端闭环 | 已完成 | 手撕 `@tool`（`calc_halo_overshoot`）与继承 `BaseTool`（`ISPExposureGainTool`）双模式强类型工具，并实现 `run_native_tool_agent` 原生并发调度引擎；排查并修复 `ToolMessage(tool_call_id=...)` 参数名、`tool_call_history` 键名对齐及 `raise` 字符串异常；连接本地端点（`auto/hy4flash-free`）2 轮交互完成并发双工具调用（`total_gain=160.0` + `halo_risk_index=4.5`）并输出完整 ISP 调试优化诊断书，三大关卡全绿灯通关！ |
 | 17 | 2026-11-30 周一 | SQL & 数据库工具 | ①SQLite Schema 自动探查 ②只读安全 SQL 执行器（防注入与自愈） ③端到端 Text-to-SQL Agent 闭环 | 已完成 | 手撕 `sqlite_master` DDL 探查、词法+`mode=ro` 双保险只读执行器、以及 `BaseTool` 私有字段（`self.db_path`）与 `args_schema` 解耦的原生 Tool Calling Agent；攻克末尾分号误杀、`not A or B` 优先级、异常 JSON 序列化及 `db_path` 暴露给 LLM 导致死循环四大暗坑；4 轮交互（12877.52 ms）自主完成值域探查与多表 `JOIN` 精准输出 `SA8155`/`FGF`/`v2.1` 诊断表，全绿灯通关！ |
 | 18 | 2026-11-28 周六 | Function Calling 实战 | ①Strict Schema 抽取 `ISPBugTicket` ②原生 `tool_calls` 循环与分发表 ③两段式分诊（超时可顺延至次日 30min 收尾） | 已完成 | 手撕 Pydantic 结构化抽取、原生 `openai.OpenAI` Function Calling 循环及两段式 ISP 分诊流水线；排查并攻克兼容端点忽略 `response_format.json_schema` 导致字段幻觉（切换 `method="function_calling"`）、原生 `msg.tool_calls` 纯字典序列化、以及多行隐式拼接误加逗号变 `tuple` 三大实战暗坑；全量测试 13332.26 ms 绿灯通关！ |
-| 19 | 待定 | Context Engineering 与记忆 | ①大工具输出首尾截断 ②原子组保护+摘要窗口裁剪 ③SQLite 轻量持久化 `SessionStore` | 待打卡 | — |
+| 19 | 2026-11-30 周一 | Context Engineering 与记忆 | ①大工具输出首尾截断 ②原子组保护+摘要窗口裁剪 ③SQLite 轻量持久化 `SessionStore` | 已完成 | 手撕首尾保留截断、原子组协议安全裁剪与摘要、以及 SQLite Upsert 持久化；攻克 `raw_output[-0:]` 负零切片、`messages.pop(0)` 原地篡改、`tool_calls` 原子组反转保序、`with sqlite3.connect` 不关连接导致 Windows `WinError 32` 及单元素元组 `(session_id,)` 陷阱，三关全绿灯通关！ |
+| 20 | 待定 | 容错与运行时熔断 | ①`tenacity` 暂态退避重试 ②工具安全沙箱与结构化降级 ③`max_steps` + Token 预算双熔断闭环 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 
