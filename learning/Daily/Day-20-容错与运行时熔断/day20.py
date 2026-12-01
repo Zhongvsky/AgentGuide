@@ -102,10 +102,20 @@ def tool_lookup_isp_param(module_name: str, param_name: str) -> str:
         }
     }
     if module_name not in baselines:
-        raise ValueError(f"未知 ISP 模块 '{module_name}'，当前仅支持: {list(baselines.keys())}")
+        raise ValueError(
+            f"未知 ISP 模块 '{module_name}'，当前仅支持: {list(baselines.keys())}"
+        )
     if param_name not in baselines[module_name]:
         raise KeyError(f"模块 '{module_name}' 下不存在参数 '{param_name}'")
-    return json.dumps({"ok": True, "module": module_name, "param": param_name, "data": baselines[module_name][param_name]}, ensure_ascii=False)
+    return json.dumps(
+        {
+            "ok": True,
+            "module": module_name,
+            "param": param_name,
+            "data": baselines[module_name][param_name],
+        },
+        ensure_ascii=False,
+    )
 
 
 TOOL_REGISTRY: Dict[str, Callable[..., str]] = {
@@ -139,10 +149,19 @@ def call_llm_with_retry(
     - 若抛出 FatalLLMError（或其他非暂态业务异常），必须立即向上抛出，绝不重试；
     - 重试耗尽仍失败时，重新抛出原始异常（reraise=True）；成功则返回 MockLLMResponse。
     """
+
     # TODO 1: 使用 tenacity 实现仅针对 TransientLLMError 的指数退避+抖动重试
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请实现 call_llm_with_retry！完成后删除本行。"
+    @retry(
+        retry=retry_if_exception_type(TransientLLMError),
+        stop=stop_after_attempt(max_attempts),
+        wait=wait_exponential_jitter(initial_wait, max_wait),
+        reraise=True,
     )
+    def _invoke():
+        response = client.chat_completions(messages)
+        return response
+
+    return _invoke()
 
 
 # ==========================================
@@ -170,9 +189,46 @@ def execute_tool_with_fallback(
       {"ok": False, "error_type": "<异常类别或错误码>", "message": "<错误详情>", "hint": "<给模型的修复建议>"}
     """
     # TODO 2: 实现工具安全沙箱与结构化降级
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 execute_tool_with_fallback！完成后删除本行。"
-    )
+    if tool_name not in registry:
+        return json.dumps(
+            {
+                "ok": False,
+                "error_type": "non_existent_tool",
+                "message": f"Tool '{tool_name}' Not Found in registry: {list(registry.keys())}",
+                "hint": "Check the tool_name or registried tools.",
+            },
+            ensure_ascii=False,
+        )
+
+    tool = registry[tool_name]
+
+    try:
+        args = json.loads(raw_arguments)
+    except Exception as e:
+        return json.dumps(
+            {
+                "ok": False,
+                "error_type": type(e).__name__,
+                "message": str(e),
+                "hint": "Check the raw_arguments.",
+            },
+            ensure_ascii=False,
+        )
+
+    try:
+        tool_res = tool(**args)
+    except Exception as e:
+        return json.dumps(
+            {
+                "ok": False,
+                "error_type": type(e).__name__,
+                "message": str(e),
+                "hint": "Check the tool inner logics.",
+            },
+            ensure_ascii=False,
+        )
+
+    return tool_res
 
 
 # ==========================================
@@ -203,8 +259,78 @@ def run_guarded_agent_loop(
        逐个通过 execute_tool_with_fallback 执行并将对应 role="tool"（含 tool_call_id）追加到 messages，进入下一轮。
     """
     # TODO 3: 实现带双重熔断护栏的 Agent 调度闭环
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 run_guarded_agent_loop！完成后删除本行。"
+
+    messages: List[Dict] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_query},
+    ]
+    step_used = 0
+    total_tokens = 0
+    final_answer = ""
+    stop_reason = ""
+
+    while 1:
+        if step_used >= max_steps:
+            status = "halted_max_steps"
+            stop_reason = "step_used >= max_steps"
+            break
+
+        step_used += 1
+
+        try:
+            response = call_llm_with_retry(client, messages, max_retry_attempts)
+        except (FatalLLMError, TransientLLMError) as e:
+            status = "failed"
+            stop_reason = f"call_llm_with_retry raise error: {str(e)}"
+            break
+
+        total_tokens += response.total_tokens
+        if total_tokens > max_total_tokens:
+            status = "halted_token_budget"
+            stop_reason = "total_tokens > max_total_tokens"
+            break
+
+        if not response.tool_calls:
+            final_answer = response.content
+            status = "completed"
+            stop_reason = "got final answer"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": response.content,
+                    "tool_calls": response.tool_calls,
+                }
+            )
+            break
+        else:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": response.content,
+                    "tool_calls": response.tool_calls,
+                }
+            )
+            for tool_call in response.tool_calls:
+                tool_res = execute_tool_with_fallback(
+                    tool_call["function"]["name"],
+                    tool_call["function"]["arguments"],
+                    registry,
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call["id"],
+                        "content": tool_res,
+                    }
+                )
+
+    return AgentRunResult(
+        status=status,
+        final_answer=final_answer,
+        steps_used=step_used,
+        total_tokens=total_tokens,
+        stop_reason=stop_reason,
+        messages=messages,
     )
 
 
@@ -225,19 +351,29 @@ if __name__ == "__main__":
         [
             TransientLLMError("HTTP 429 Too Many Requests"),
             TransientLLMError("HTTP 503 Service Unavailable"),
-            MockLLMResponse(content="第 3 次重试成功！", prompt_tokens=20, completion_tokens=10),
+            MockLLMResponse(
+                content="第 3 次重试成功！", prompt_tokens=20, completion_tokens=10
+            ),
         ]
     )
-    resp1 = call_llm_with_retry(flaky_client, [{"role": "user", "content": "ping"}], max_attempts=3)
+    resp1 = call_llm_with_retry(
+        flaky_client, [{"role": "user", "content": "ping"}], max_attempts=3
+    )
     assert resp1.content == "第 3 次重试成功！"
-    assert flaky_client.call_count == 3, f"预期调用 3 次，实际 {flaky_client.call_count}"
+    assert (
+        flaky_client.call_count == 3
+    ), f"预期调用 3 次，实际 {flaky_client.call_count}"
 
     fatal_client = ScriptedLLMClient([FatalLLMError("HTTP 400 Invalid Schema")])
     try:
-        call_llm_with_retry(fatal_client, [{"role": "user", "content": "ping"}], max_attempts=3)
+        call_llm_with_retry(
+            fatal_client, [{"role": "user", "content": "ping"}], max_attempts=3
+        )
         raise AssertionError("FatalLLMError 不应被吞掉")
     except FatalLLMError:
-        assert fatal_client.call_count == 1, f"FatalLLMError 绝不能重试！实际调用 {fatal_client.call_count} 次"
+        assert (
+            fatal_client.call_count == 1
+        ), f"FatalLLMError 绝不能重试！实际调用 {fatal_client.call_count} 次"
     print("✅ 关卡 1 通过：暂态异常 3 次退避自愈，致命异常 0 重试快速失败")
 
     # ------------------------------------------
@@ -246,19 +382,35 @@ if __name__ == "__main__":
     print("\n" + "=" * 80)
     print("🔍 【测试 2：工具异常结构化降级】")
     ok_res = json.loads(
-        execute_tool_with_fallback("lookup_isp_param", '{"module_name": "FGF", "param_name": "guide_radius"}', TOOL_REGISTRY)
+        execute_tool_with_fallback(
+            "lookup_isp_param",
+            '{"module_name": "FGF", "param_name": "guide_radius"}',
+            TOOL_REGISTRY,
+        )
     )
     assert ok_res["ok"] is True and ok_res["data"]["recommended"] == 4
 
-    unknown_res = json.loads(execute_tool_with_fallback("non_existent_tool", "{}", TOOL_REGISTRY))
-    assert unknown_res["ok"] is False and "error_type" in unknown_res and "hint" in unknown_res
+    unknown_res = json.loads(
+        execute_tool_with_fallback("non_existent_tool", "{}", TOOL_REGISTRY)
+    )
+    assert (
+        unknown_res["ok"] is False
+        and "error_type" in unknown_res
+        and "hint" in unknown_res
+    )
 
     bad_arg_res = json.loads(
-        execute_tool_with_fallback("lookup_isp_param", '{"module_name": "TMC", "param_name": "x"}', TOOL_REGISTRY)
+        execute_tool_with_fallback(
+            "lookup_isp_param",
+            '{"module_name": "TMC", "param_name": "x"}',
+            TOOL_REGISTRY,
+        )
     )
     assert bad_arg_res["ok"] is False and "TMC" in bad_arg_res["message"]
 
-    bad_json_res = json.loads(execute_tool_with_fallback("lookup_isp_param", "{not_valid_json", TOOL_REGISTRY))
+    bad_json_res = json.loads(
+        execute_tool_with_fallback("lookup_isp_param", "{not_valid_json", TOOL_REGISTRY)
+    )
     assert bad_json_res["ok"] is False and "error_type" in bad_json_res
     print("✅ 关卡 2 通过：未知工具、非法 JSON 与业务异常均已收敛为标准降级 JSON")
 
@@ -276,7 +428,10 @@ if __name__ == "__main__":
                     {
                         "id": "call_bad",
                         "type": "function",
-                        "function": {"name": "lookup_isp_param", "arguments": '{"module_name": "WRONG_MOD", "param_name": "guide_radius"}'},
+                        "function": {
+                            "name": "lookup_isp_param",
+                            "arguments": '{"module_name": "WRONG_MOD", "param_name": "guide_radius"}',
+                        },
                     }
                 ],
                 prompt_tokens=80,
@@ -288,16 +443,29 @@ if __name__ == "__main__":
                     {
                         "id": "call_good",
                         "type": "function",
-                        "function": {"name": "lookup_isp_param", "arguments": '{"module_name": "FGF", "param_name": "guide_radius"}'},
+                        "function": {
+                            "name": "lookup_isp_param",
+                            "arguments": '{"module_name": "FGF", "param_name": "guide_radius"}',
+                        },
                     }
                 ],
                 prompt_tokens=120,
                 completion_tokens=30,
             ),
-            MockLLMResponse(content="已修正模块为 FGF，建议将 guide_radius 设为 4。", prompt_tokens=160, completion_tokens=40),
+            MockLLMResponse(
+                content="已修正模块为 FGF，建议将 guide_radius 设为 4。",
+                prompt_tokens=160,
+                completion_tokens=40,
+            ),
         ]
     )
-    res_a = run_guarded_agent_loop(self_heal_client, "查一下 guide_radius 基线", TOOL_REGISTRY, max_steps=5, max_total_tokens=1000)
+    res_a = run_guarded_agent_loop(
+        self_heal_client,
+        "查一下 guide_radius 基线",
+        TOOL_REGISTRY,
+        max_steps=5,
+        max_total_tokens=1000,
+    )
     assert res_a.status == "completed" and res_a.steps_used == 3
     assert "FGF" in res_a.final_answer
 
@@ -309,7 +477,10 @@ if __name__ == "__main__":
                     {
                         "id": "call_loop",
                         "type": "function",
-                        "function": {"name": "lookup_isp_param", "arguments": '{"module_name": "FGF", "param_name": "guide_radius"}'},
+                        "function": {
+                            "name": "lookup_isp_param",
+                            "arguments": '{"module_name": "FGF", "param_name": "guide_radius"}',
+                        },
                     }
                 ],
                 prompt_tokens=50,
@@ -317,7 +488,9 @@ if __name__ == "__main__":
             )
         ]
     )
-    res_b = run_guarded_agent_loop(loop_client, "无限循环测试", TOOL_REGISTRY, max_steps=2, max_total_tokens=5000)
+    res_b = run_guarded_agent_loop(
+        loop_client, "无限循环测试", TOOL_REGISTRY, max_steps=2, max_total_tokens=5000
+    )
     assert res_b.status == "halted_max_steps" and res_b.steps_used == 2
 
     # 场景 C：单轮 Token 暴涨 -> 触发 max_total_tokens 预算熔断
@@ -328,7 +501,10 @@ if __name__ == "__main__":
                     {
                         "id": "call_heavy",
                         "type": "function",
-                        "function": {"name": "lookup_isp_param", "arguments": '{"module_name": "FGF", "param_name": "edge_weight"}'},
+                        "function": {
+                            "name": "lookup_isp_param",
+                            "arguments": '{"module_name": "FGF", "param_name": "edge_weight"}',
+                        },
                     }
                 ],
                 prompt_tokens=450,
@@ -336,7 +512,13 @@ if __name__ == "__main__":
             )
         ]
     )
-    res_c = run_guarded_agent_loop(heavy_client, "高 Token 预算熔断测试", TOOL_REGISTRY, max_steps=5, max_total_tokens=500)
+    res_c = run_guarded_agent_loop(
+        heavy_client,
+        "高 Token 预算熔断测试",
+        TOOL_REGISTRY,
+        max_steps=5,
+        max_total_tokens=500,
+    )
     assert res_c.status == "halted_token_budget" and res_c.total_tokens == 600
 
     # 场景 D：致命异常 -> 安全收口 status="failed"
