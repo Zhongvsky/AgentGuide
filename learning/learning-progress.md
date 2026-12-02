@@ -47,7 +47,7 @@
 | 19 | 2026-11-30 周一 | Context Engineering 与记忆 | ①大工具输出首尾截断 ②原子组保护+摘要窗口裁剪 ③SQLite 轻量持久化 `SessionStore` | 已完成 | 手撕首尾保留截断、原子组协议安全裁剪与摘要、以及 SQLite Upsert 持久化；攻克 `raw_output[-0:]` 负零切片、`messages.pop(0)` 原地篡改、`tool_calls` 原子组反转保序、`with sqlite3.connect` 不关连接导致 Windows `WinError 32` 及单元素元组 `(session_id,)` 陷阱，三关全绿灯通关！ |
 | 20 | 2026-12-01 周二 | 容错与运行时熔断 | ①`tenacity` 暂态退避重试 ②工具安全沙箱与结构化降级 ③`max_steps` + Token 预算双熔断闭环 | 已完成 | 手撕 `call_llm_with_retry`（`TransientLLMError` 指数退避+抖动 vs `FatalLLMError` 0重试快速失败）、`execute_tool_with_fallback` 结构化 JSON 降级沙箱、以及 `run_guarded_agent_loop` 双熔断状态机；攻克 `_invoke()` 漏 `return`、`tool_id` vs `tool_call_id` 协议键名及累计 Token 账单口径三大要点，4 组场景（自愈 3 步/460 tok、`halted_max_steps`、`halted_token_budget`、`failed`）全绿灯通关！ |
 | 21 | 2026-12-02 周三 | ISP 研究助手与 MCP 初探 | ①`MCPServer` 封装 ISP 知识检索 Server ②`stdio_client` 异步发现与调用 ③ISP 研究助手全链路闭环 | 已完成 | 手撕 `MCPServer`（`search_isp_knowledge`）、`stdio_client` + `ClientSession` 跨进程工具发现与调用、以及长会话复用的 ISP 研究助手闭环；攻克 `sorted(hits.items())`、大小写/空串分词对齐、`mcp` v2 蛇形属性 `tool.input_schema`、`CallToolResult.content` 文本提取与 `discovered_tools` 契约对齐，三关全绿灯通关，第 3 周里程碑圆满收官！ |
-| 22 | 待定 | 性能 Profiling | ①`cProfile`+`pstats` 函数热点剖析 ②全链路阶段耗时拆解(解析/检索/LLM RTT) ③瓶颈诊断与 A/B 量化优化 | 待打卡 | — |
+| 22 | 待定 | 第 3 周深化①：真实 LLM + Context 持久化闭环 | ①SDK `tool_calls` 归一化与首尾截断 ②原子组保护上下文裁剪 ③真实 LLM + SQLite 两轮续聊 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 
@@ -55,12 +55,12 @@
 |---|---|---|---|
 | 第 1 周收尾 | Day 7 | 2026-11-04 周三 | Naive RAG 项目 Docker 化跑通 |
 | 第 2 周收尾 | Day 14 | 2026-11-23 周一 | 混合检索 + Reranker + Milvus 升级完成 |
-| 第 3 周收尾 | Day 21 | 2026-12-08 周二 | ISP 研究助手 + 最小可运行 MCP Server 跑通 |
-| 第 4–5 周收尾 | Day 29 | 2026-12-28 周一 | Docker Compose 全栈（FastAPI + Redis + Milvus）+ Locust QPS/P99 基准报告 |
-| 第 6 周收尾 | Day 37 | 2027-01-13 周三 | LangGraph 编排 + VLM/算子 MCP 协同 + Agent Eval 离线基线 |
-| 项目一收尾 | Day 45 | 2027-02-02 周二 | ISP 故障排查专家 RAG 实战与压测达标（P99 < 300ms，Faithfulness > 0.90） |
-| 项目二收尾 | Day 56 | 2027-03-01 周一 | 画质故障自动诊断 Agent 全栈联调与 Agent Eval 达标 |
-| 全周期收尾 | Day 60 | 2027-03-09 周二 | 简历量化 + 架构图 + 系统设计 + 1v1 模拟面试 |
+| 第 3 周收尾（含加餐） | Day 23 | — | ISP 研究助手 + MCP + 真实 LLM + 持久化与熔断全栈巩固 |
+| 第 4–5 周收尾 | Day 31 | — | Docker Compose 全栈（FastAPI + Redis + Milvus）+ Locust QPS/P99 基准报告 |
+| 第 6 周收尾 | Day 39 | — | LangGraph 编排 + VLM/算子 MCP 协同 + Agent Eval 离线基线 |
+| 项目一收尾 | Day 47 | — | ISP 故障排查专家 RAG 实战与压测达标（P99 < 300ms，Faithfulness > 0.90） |
+| 项目二收尾 | Day 58 | — | 画质故障自动诊断 Agent 全栈联调与 Agent Eval 达标 |
+| 全周期收尾 | Day 62 | — | 简历量化 + 架构图 + 系统设计 + 1v1 模拟面试（60天主体+2天第3周深化） |
 
 ## 重复触发保护
 
