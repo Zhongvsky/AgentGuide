@@ -8,6 +8,7 @@ Day 21 - 关卡 1：最小可运行 ISP 知识检索 MCP Server（mcp v2 SDK）
 import json
 from typing import Optional
 from mcp.server.mcpserver import MCPServer
+import string
 
 # 内置 ISP 领域知识库（开箱即用）
 ISP_KNOWLEDGE_BASE = [
@@ -67,8 +68,38 @@ def search_isp_knowledge(
     - 若无匹配条目，返回 count=0 且 results=[] 的合法 JSON 字符串。
     """
     # TODO 1: 实现基于模块过滤与关键词匹配的 ISP 知识检索，返回规范 JSON 字符串
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请实现 search_isp_knowledge！完成后删除本行。"
+
+    if not query:
+        return json.dumps({"ok": False, "count": 0, "results": []}, ensure_ascii=False)
+
+    res = []
+
+    CN_PUNCT = "，。！？、；：“”‘’（）【】《》—…"
+    ALL_STRIP_CHARS = string.punctuation + CN_PUNCT + " \t\n"
+    q_words = query.lower().strip(ALL_STRIP_CHARS).split()
+
+    hits = {}
+    for idx, knowledge_dict in enumerate(ISP_KNOWLEDGE_BASE):
+        if module and knowledge_dict["module"] != module.strip().upper():
+            continue
+
+        knowledge = ", ".join([v.lower() for v in knowledge_dict.values()])
+        for word in list(set(q_words)):
+            if word in knowledge:
+                hits[idx] = hits.get(idx, 0) + 1
+
+    if not hits:
+        return json.dumps({"ok": True, "count": 0, "results": []}, ensure_ascii=False)
+
+    hits = dict(sorted(hits.items(), key=lambda x: x[1], reverse=True))
+
+    for idx in hits.keys():
+        res.append(ISP_KNOWLEDGE_BASE[idx])
+
+    res = res[: max(1, top_k)]
+
+    return json.dumps(
+        {"ok": True, "count": len(res), "results": res}, ensure_ascii=False
     )
 
 

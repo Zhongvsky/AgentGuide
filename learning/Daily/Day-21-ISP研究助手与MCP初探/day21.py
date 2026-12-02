@@ -80,9 +80,9 @@ class ScriptedResearchLLM:
         self.call_count += 1
         tool_names = [t.get("function", {}).get("name") for t in tools]
         if self.call_count == 1:
-            assert "search_isp_knowledge" in tool_names, (
-                f"未向模型传入 MCP 发现的 search_isp_knowledge 工具！当前 tools={tool_names}"
-            )
+            assert (
+                "search_isp_knowledge" in tool_names
+            ), f"未向模型传入 MCP 发现的 search_isp_knowledge 工具！当前 tools={tool_names}"
             return MockLLMResponse(
                 tool_calls=[
                     {
@@ -91,7 +91,11 @@ class ScriptedResearchLLM:
                         "function": {
                             "name": "search_isp_knowledge",
                             "arguments": json.dumps(
-                                {"query": "Halo guide_radius", "module": "FGF", "top_k": 2},
+                                {
+                                    "query": "Halo guide_radius",
+                                    "module": "FGF",
+                                    "top_k": 2,
+                                },
                                 ensure_ascii=False,
                             ),
                         },
@@ -136,9 +140,34 @@ async def discover_and_call_mcp_tool(
       2. tool_output_text: str，调用 call_tool(tool_name, arguments) 后提取出的文本结果。
     """
     # TODO 2: 使用 StdioServerParameters + stdio_client + ClientSession 完成握手、list_tools 与 call_tool
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 discover_and_call_mcp_tool！完成后删除本行。"
-    )
+
+    server_params = StdioServerParameters(command=sys.executable, args=[server_script])
+    async with stdio_client(server_params) as (read, write):
+        async with ClientSession(read, write) as session:
+            # 3. 协议握手（必须最先调用）
+            await session.initialize()
+
+            # 4. 发现工具（返回对象含 .tools 列表，每项有 .name / .description / .inputSchema）
+            tools_result = await session.list_tools()
+
+            # 5. 调用工具（返回对象含 .content 列表，文本块有 .text 属性）
+            call_result = await session.call_tool(tool_name, arguments=arguments)
+
+            discovered_tools = []
+            tool_output_text = ""
+            for tool in tools_result.tools:
+                discovered_tools.append(
+                    MCPToolSpec(
+                        name=tool.name,
+                        description=tool.description or "",
+                        input_schema=tool.input_schema,
+                    )
+                )
+
+            for block in call_result.content:
+                tool_output_text += getattr(block, "text", "")
+
+            return (discovered_tools, tool_output_text)
 
 
 # ==========================================
@@ -165,9 +194,73 @@ async def run_isp_research_assistant(
          将 tool 结果以 role="tool"（含 tool_call_id）追加回 messages 并继续下一轮。
     """
     # TODO 3: 实现 ISP 研究助手的 MCP 会话复用与多轮调度闭环
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 run_isp_research_assistant！完成后删除本行。"
-    )
+
+    _tools = []
+    discovered_tools = []
+    server_params = StdioServerParameters(command=sys.executable, args=[server_script])
+    async with stdio_client(server_params) as (read, write):
+        async with ClientSession(read, write) as session:
+            # 3. 协议握手（必须最先调用）
+            await session.initialize()
+
+            # 4. 发现工具（返回对象含 .tools 列表，每项有 .name / .description / .inputSchema）
+            tools_result = await session.list_tools()
+
+            for tool in tools_result.tools:
+                _tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,  # MCP Tool.name
+                            "description": tool.description
+                            or "",  # MCP Tool.description
+                            "parameters": tool.input_schema,  # MCP Tool.inputSchema（直接就是 JSON Schema）
+                        },
+                    }
+                )
+                discovered_tools.append(tool.name)
+
+            messages = [
+                {"role": "system", "content": "你是一名 ISP 研究助手"},
+                {"role": "user", "content": user_query},
+            ]
+
+            final_answer = f"Not get the final_answer within {max_steps} steps"
+            called_tools = []
+            for step in range(max_steps):
+
+                response = llm.chat(messages, _tools)
+
+                if not response.tool_calls:
+                    final_answer = response.content
+                    break
+
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": response.content,
+                        "tool_calls": response.tool_calls,
+                    }
+                )
+                for tool_call in response.tool_calls:
+                    call_result = await session.call_tool(
+                        tool_call["function"]["name"],
+                        arguments=json.loads(tool_call["function"]["arguments"]),
+                    )
+                    called_tools.append(tool_call["function"]["name"])
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tool_call["id"],
+                            "content": call_result.content,
+                        }
+                    )
+            return AssistantRunResult(
+                final_answer=final_answer,
+                discovered_tools=discovered_tools,
+                called_tools=called_tools,
+                steps_used=step + 1,
+            )
 
 
 # ==========================================
@@ -194,14 +287,16 @@ async def main() -> None:
     tool_names = [t.name for t in tools]
     assert "search_isp_knowledge" in tool_names, f"未发现目标工具，当前: {tool_names}"
     target_spec = next(t for t in tools if t.name == "search_isp_knowledge")
-    assert "query" in target_spec.input_schema.get("properties", {}), (
-        f"input_schema 缺少 query 字段: {target_spec.input_schema}"
-    )
+    assert "query" in target_spec.input_schema.get(
+        "properties", {}
+    ), f"input_schema 缺少 query 字段: {target_spec.input_schema}"
 
     parsed_output = json.loads(raw_output)
     assert parsed_output["ok"] is True and parsed_output["count"] >= 1
     assert parsed_output["results"][0]["module"] == "FGF"
-    print(f"✅ 关卡 1 & 2 通过：跨进程发现工具 {tool_names}，命中 {parsed_output['count']} 条 FGF 知识")
+    print(
+        f"✅ 关卡 1 & 2 通过：跨进程发现工具 {tool_names}，命中 {parsed_output['count']} 条 FGF 知识"
+    )
 
     # ------------------------------------------
     # 测试 3：ISP 研究助手端到端闭环
@@ -219,10 +314,14 @@ async def main() -> None:
     assert "search_isp_knowledge" in res.called_tools
     assert res.steps_used == 2
     assert "FGF" in res.final_answer and "guide_radius" in res.final_answer
-    print(f"✅ 关卡 3 通过：研究助手 {res.steps_used} 步完成跨进程 MCP 调用并输出研究结论")
+    print(
+        f"✅ 关卡 3 通过：研究助手 {res.steps_used} 步完成跨进程 MCP 调用并输出研究结论"
+    )
 
     print("\n" + "=" * 80)
-    print("🎉 [PASSED]: Day 21 关卡全通！第 3 周里程碑（ISP 研究助手 + MCP Server）圆满收官！")
+    print(
+        "🎉 [PASSED]: Day 21 关卡全通！第 3 周里程碑（ISP 研究助手 + MCP Server）圆满收官！"
+    )
     print("=" * 80)
 
 
