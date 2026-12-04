@@ -57,14 +57,12 @@ class SessionStore:
         self.db_path = db_path
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute(
-                """
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
                     messages_json TEXT NOT NULL
                 )
-                """
-            )
+                """)
             conn.commit()
         finally:
             conn.close()
@@ -118,12 +116,17 @@ def search_isp_spec(module: str, defect: str) -> str:
         ("TMC", "ColorCast"): {
             "doc_id": "ISP-TMC-002",
             "cause": "高光压缩未做色度补偿导致偏紫偏品红。",
-            "recommended": {"highlight_rolloff": [0.7, 0.85], "chroma_preserve_ratio": [0.6, 0.9]},
+            "recommended": {
+                "highlight_rolloff": [0.7, 0.85],
+                "chroma_preserve_ratio": [0.6, 0.9],
+            },
         },
     }
     entry = db.get((module.strip().upper(), defect.strip()))
     if not entry:
-        return json.dumps({"ok": False, "error": f"未找到 {module}/{defect} 规范"}, ensure_ascii=False)
+        return json.dumps(
+            {"ok": False, "error": f"未找到 {module}/{defect} 规范"}, ensure_ascii=False
+        )
     return json.dumps({"ok": True, "data": entry}, ensure_ascii=False)
 
 
@@ -135,7 +138,9 @@ def lookup_chip_baseline(chip: str) -> str:
     }
     entry = baselines.get(chip.strip().upper())
     if not entry:
-        return json.dumps({"ok": False, "error": f"未知芯片平台: {chip}"}, ensure_ascii=False)
+        return json.dumps(
+            {"ok": False, "error": f"未知芯片平台: {chip}"}, ensure_ascii=False
+        )
     return json.dumps({"ok": True, "baseline": entry}, ensure_ascii=False)
 
 
@@ -148,8 +153,14 @@ ISP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "module": {"type": "string", "description": "ISP 模块名，如 FGF、TMC"},
-                    "defect": {"type": "string", "description": "缺陷名，如 Halo、ColorCast"},
+                    "module": {
+                        "type": "string",
+                        "description": "ISP 模块名，如 FGF、TMC",
+                    },
+                    "defect": {
+                        "type": "string",
+                        "description": "缺陷名，如 Halo、ColorCast",
+                    },
                 },
                 "required": ["module", "defect"],
             },
@@ -196,12 +207,32 @@ def normalize_assistant_message(msg: Any) -> Dict[str, Any]:
     - 返回结果必须能直接通过 json.dumps(...) 序列化。
     """
     # TODO 1A: 实现 OpenAI SDK assistant message 到纯 dict 的归一化转换
-    raise NotImplementedError(
-        "【关卡 1A 待实现】：请实现 normalize_assistant_message！完成后删除本行。"
-    )
+
+    if msg.tool_calls:
+        tool_calls = []
+        for tool_call in msg.tool_calls:
+            tool_calls.append(
+                {
+                    "id": tool_call.id,
+                    "type": tool_call.type,
+                    "function": {
+                        "name": tool_call.function.name,
+                        "arguments": tool_call.function.arguments,
+                    },
+                }
+            )
+        return {
+            "role": "assistant",
+            "content": msg.content or "",
+            "tool_calls": tool_calls,
+        }
+    else:
+        return {"role": "assistant", "content": msg.content or ""}
 
 
-def truncate_tool_output(raw_output: str, head_chars: int = 180, tail_chars: int = 80) -> str:
+def truncate_tool_output(
+    raw_output: str, head_chars: int = 180, tail_chars: int = 80
+) -> str:
     """
     【关卡 1B 契约】：对超长工具输出执行首尾保留截断，防止撑爆上下文窗口。
 
@@ -211,9 +242,13 @@ def truncate_tool_output(raw_output: str, head_chars: int = 180, tail_chars: int
     - 注意防御 tail_chars == 0 或 head_chars == 0 的切片边界（避免 Python 负零切片 [-0:] 整串复制陷阱）。
     """
     # TODO 1B: 实现首尾保留截断逻辑
-    raise NotImplementedError(
-        "【关卡 1B 待实现】：请实现 truncate_tool_output！完成后删除本行。"
-    )
+    if len(raw_output) <= head_chars + tail_chars:
+        return raw_output
+    else:
+        head = raw_output[:head_chars] if head_chars > 0 else ""
+        mid = f"...Omitted Due to Limiting of {head_chars + tail_chars} Chars..."
+        tail = raw_output[-tail_chars:] if tail_chars > 0 else ""
+        return head + "\n" + mid + "\n" + tail
 
 
 # ==========================================
@@ -237,9 +272,45 @@ def prune_messages_preserving_tool_groups(
       3. 保持原有时间先后顺序。
     """
     # TODO 2: 实现不拆散 tool_calls 原子组的上下文安全裁剪
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 prune_messages_preserving_tool_groups！完成后删除本行。"
-    )
+
+    msgs = messages.copy()
+    msgs_pruned = []
+
+    system_msg = {}
+    if msgs and msgs[0]["role"] == "system":
+        system_msg = msgs[0]
+        msgs = msgs[1:]
+
+    msgs_itom = []
+
+    idx = 0
+    while idx < len(msgs):
+        msg: Dict = msgs[idx]
+        atom: List = []
+
+        if msg["role"] == "user" or (
+            msg["role"] == "assistant" and msg.get("tool_calls", None) == None
+        ):
+            atom.append(msg)
+            msgs_itom.append(atom)
+            idx += 1
+        else:  # msg["role"] == "assistant" and msg.get("tool_calls", None) != None
+            atom = msgs[idx : idx + 1 + len(msg["tool_calls"])]
+            msgs_itom.append(atom)
+            idx += 1 + len(msg["tool_calls"])
+
+    # for atom in (msgs_itom[-max_non_system:] if max_non_system > 0 else msgs_itom):
+    cur_len = 0
+    for atom in msgs_itom[::-1]:
+        if cur_len >= max_non_system:
+            break
+        for msg in atom[::-1]:
+            msgs_pruned.append(msg)
+        cur_len += len(atom)
+
+    msgs_pruned = msgs_pruned[::-1]
+
+    return [system_msg] + msgs_pruned if system_msg else msgs_pruned
 
 
 # ==========================================
@@ -269,8 +340,63 @@ def run_persistent_isp_agent(
     4. 若耗尽 max_steps 仍未结束，同样需持久化当前历史并返回带兜底提示的 AgentTurnResult。
     """
     # TODO 3: 实现真实 LLM + Context 裁剪 + SQLite 持久化的多轮续聊闭环
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 run_persistent_isp_agent！完成后删除本行。"
+
+    msgs = []
+    msgs_history: List[Dict] = store.load(session_id)
+    if not msgs_history:
+        msgs_history = [
+            {"role": "system", "content": "You are a helpful isp assistant."}
+        ]
+
+    msgs += msgs_history
+    msgs.append({"role": "user", "content": user_query})
+
+    msgs = prune_messages_preserving_tool_groups(msgs, max_non_system)
+
+    called_tools = []
+    for step in range(max_steps):
+        response = client.chat.completions.create(
+            model=model, messages=msgs, tools=ISP_TOOLS_SCHEMA, temperature=0.0
+        )
+        msg_assist = normalize_assistant_message(response.choices[0].message)
+        msgs.append(msg_assist)
+
+        if not msg_assist.get("tool_calls", None):
+            store.save(session_id, msgs)
+            return AgentTurnResult(
+                session_id=session_id,
+                final_answer=msg_assist["content"],
+                called_tools=called_tools,
+                history_length=len(msgs),
+            )
+        else:
+            tool_calls = msg_assist["tool_calls"]
+            for tc in tool_calls:
+                tool_call_id = tc["id"]
+                tool_name = tc["function"]["name"]
+                tool_args = tc["function"]["arguments"]
+
+                try:
+                    tool = TOOL_DISPATCH[tool_name]
+                    args = json.loads(tool_args)
+                    tool_res = tool(**(args))
+                    tool_res = truncate_tool_output(tool_res)
+
+                    called_tools.append(tool_name)
+                except Exception as e:
+                    tool_res = json.dumps({"ok": False, "error": f"{str(e)}"})
+
+                msgs.append(
+                    {"role": "tool", "tool_call_id": tool_call_id, "content": tool_res}
+                )
+
+    store.save(session_id, msgs)
+
+    return AgentTurnResult(
+        session_id=session_id,
+        final_answer=f"Not get final answer within {max_steps} steps",
+        called_tools=called_tools,
+        history_length=len(msgs),
     )
 
 
@@ -309,7 +435,11 @@ def main() -> None:
     print("\n🔍 【测试 1：SDK tool_calls 归一化 & 大输出截断】")
     fake_msg = _FakeSDKMsg(
         content=None,
-        tool_calls=[_FakeToolCall("call_1", "search_isp_spec", '{"module":"FGF","defect":"Halo"}')],
+        tool_calls=[
+            _FakeToolCall(
+                "call_1", "search_isp_spec", '{"module":"FGF","defect":"Halo"}'
+            )
+        ],
     )
     norm = normalize_assistant_message(fake_msg)
     serialized = json.dumps(norm, ensure_ascii=False)
@@ -319,9 +449,15 @@ def main() -> None:
 
     long_str = "A" * 200 + "B" * 200 + "C" * 100
     trunc = truncate_tool_output(long_str, head_chars=50, tail_chars=30)
-    assert trunc.startswith("A" * 50) and trunc.endswith("C" * 30) and len(trunc) < len(long_str)
+    assert (
+        trunc.startswith("A" * 50)
+        and trunc.endswith("C" * 30)
+        and len(trunc) < len(long_str)
+    )
     trunc_zero_tail = truncate_tool_output(long_str, head_chars=50, tail_chars=0)
-    assert trunc_zero_tail.startswith("A" * 50) and not trunc_zero_tail.endswith("C" * 30)
+    assert trunc_zero_tail.startswith("A" * 50) and not trunc_zero_tail.endswith(
+        "C" * 30
+    )
     print("✅ 关卡 1 通过：SDK 归一化可序列化，首尾截断与零尾部边界全通过")
 
     # ------------------------------------------
@@ -337,7 +473,13 @@ def main() -> None:
         {
             "role": "assistant",
             "content": "",
-            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "f", "arguments": "{}"},
+                }
+            ],
         },
         {"role": "tool", "tool_call_id": "c1", "content": "res1"},
         {"role": "assistant", "content": "a2"},
@@ -351,7 +493,9 @@ def main() -> None:
                 for prev in pruned[:i]
             ), "裁剪后出现了孤立的 role='tool' 消息！"
     assert len(sample_msgs) == 7, "不能原地修改原始 messages！"
-    print(f"✅ 关卡 2 通过：原始 7 条安全裁剪为 {len(pruned)} 条，原子组完整无孤立 tool 消息")
+    print(
+        f"✅ 关卡 2 通过：原始 7 条安全裁剪为 {len(pruned)} 条，原子组完整无孤立 tool 消息"
+    )
 
     # ------------------------------------------
     # 测试 3：真实 LLM + SQLite 两轮续聊闭环
@@ -374,7 +518,9 @@ def main() -> None:
             session_id=sid,
             user_query="请帮我查一下 FGF 模块 Halo 缺陷的排查规范，顺便查一下 SA8155 平台的默认基线参数。",
         )
-        print(f"   - Turn 1 工具调用: {turn1.called_tools} | 历史长度: {turn1.history_length}")
+        print(
+            f"   - Turn 1 工具调用: {turn1.called_tools} | 历史长度: {turn1.history_length}"
+        )
         print(f"   - Turn 1 回答摘要: {turn1.final_answer[:120]}...")
         assert len(turn1.called_tools) >= 1, "第 1 轮应至少触发 1 次工具调用！"
         assert store.load(sid) is not None, "第 1 轮结束后未写入 SQLite！"

@@ -11,15 +11,15 @@
 
 ## 当前状态
 
-- **next_day**: 23（下一个待下发的学习日）
-- **next_day 锁定**: 否（设为「是」时忽略自动推进，用于暂停或跳级）
-- **已下发学习日数**: 22
-- **已完成学习日数**: 21（Day 1-21，第 3 周里程碑收官：`MCPServer` + `stdio_client` + 长会话复用 ISP 研究助手全通）
+- **next_day**: 24（下一个待下发的学习日）
+- **next_day 锁定**: 是（暂时锁定：先完成 Day 22 与已预下发的 Day 23，再解锁推进）
+- **已下发学习日数**: 23
+- **已完成学习日数**: 22（Day 1-22，第 3 周深化①全通；Day 23 已预下发待打卡）
 - **连续未完成**: 0
 - **待下发草稿**: 无
 - **路线图**: learning/learning-roadmap.md
 - **任务卡目录**: learning/learning-cards/
-- **当前阶段**: 第 3 周里程碑圆满收官，下一单元进入第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 22–29）
+- **当前阶段**: 第 3 周深化巩固（Day 22 已完成、Day 23 全栈收官待打卡），完成后进入第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 24–31）
 
 ## 打卡记录
 
@@ -47,7 +47,8 @@
 | 19 | 2026-11-30 周一 | Context Engineering 与记忆 | ①大工具输出首尾截断 ②原子组保护+摘要窗口裁剪 ③SQLite 轻量持久化 `SessionStore` | 已完成 | 手撕首尾保留截断、原子组协议安全裁剪与摘要、以及 SQLite Upsert 持久化；攻克 `raw_output[-0:]` 负零切片、`messages.pop(0)` 原地篡改、`tool_calls` 原子组反转保序、`with sqlite3.connect` 不关连接导致 Windows `WinError 32` 及单元素元组 `(session_id,)` 陷阱，三关全绿灯通关！ |
 | 20 | 2026-12-01 周二 | 容错与运行时熔断 | ①`tenacity` 暂态退避重试 ②工具安全沙箱与结构化降级 ③`max_steps` + Token 预算双熔断闭环 | 已完成 | 手撕 `call_llm_with_retry`（`TransientLLMError` 指数退避+抖动 vs `FatalLLMError` 0重试快速失败）、`execute_tool_with_fallback` 结构化 JSON 降级沙箱、以及 `run_guarded_agent_loop` 双熔断状态机；攻克 `_invoke()` 漏 `return`、`tool_id` vs `tool_call_id` 协议键名及累计 Token 账单口径三大要点，4 组场景（自愈 3 步/460 tok、`halted_max_steps`、`halted_token_budget`、`failed`）全绿灯通关！ |
 | 21 | 2026-12-02 周三 | ISP 研究助手与 MCP 初探 | ①`MCPServer` 封装 ISP 知识检索 Server ②`stdio_client` 异步发现与调用 ③ISP 研究助手全链路闭环 | 已完成 | 手撕 `MCPServer`（`search_isp_knowledge`）、`stdio_client` + `ClientSession` 跨进程工具发现与调用、以及长会话复用的 ISP 研究助手闭环；攻克 `sorted(hits.items())`、大小写/空串分词对齐、`mcp` v2 蛇形属性 `tool.input_schema`、`CallToolResult.content` 文本提取与 `discovered_tools` 契约对齐，三关全绿灯通关，第 3 周里程碑圆满收官！ |
-| 22 | 待定 | 第 3 周深化①：真实 LLM + Context 持久化闭环 | ①SDK `tool_calls` 归一化与首尾截断 ②原子组保护上下文裁剪 ③真实 LLM + SQLite 两轮续聊 | 待打卡 | — |
+| 22 | 2026-12-04 周五 | 第 3 周深化①：真实 LLM + Context 持久化闭环 | ①SDK `tool_calls` 归一化与首尾截断 ②原子组保护上下文裁剪 ③真实 LLM + SQLite 两轮续聊 | 已完成 | 手撕 SDK `tool_calls` 纯字典归一化、首尾保留截断、原子组打包切片裁剪及真实 LLM + SQLite 两轮续聊；排查并修复 `tool_calls={}` 初始化类型错、`tool_id` vs `tool_call_id` 协议键名及 `history_length` 残留 `UnboundLocalError`（被大模型在 Turn 1/2 诚实捕获自报），最终并发调用双工具并基于持久化历史精准回答续聊追问，全绿灯通关！ |
+| 23 | 待定 | 第 3 周深化②：生产级 MCP 联合实战 | ①多工具 MCP Server 只读查库 ②`asyncio.wait_for` 超时降级与 `tenacity` 重试 ③真实 LLM + 双熔断全栈闭环 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 
@@ -68,12 +69,15 @@
 - 已有 → 不新建卡片、不追加记录、不推进 next_day，只回一句「今天已下发 Day N」
 - 手动提前触发后，8:00 的定时仍会照常触发，靠上述检查挡住第二次
 - 唯一例外：明确要求「重新生成今天的任务」时覆盖卡片，但仍不推进 next_day
-- **暂停推进**：仅当 `next_day 锁定` 设为「是」时暂停推进新内容，只做答疑与复盘
+- **未完成拦截铁律**：只要打卡表中已有下发记录仍处于 `进行中` 或 `待打卡`（尚未 `已完成`），下次触发时**绝不继续下发下一天的新卡片、绝不推进 `next_day`**（除非用户明确要求跳过），直接延续该未完成 Day 开展辅导与验收
+- **暂停推进**：当 `next_day 锁定` 设为「是」时暂停推进新内容，只做答疑与复盘
 
 ## 欠账与调整记录
 
 - 连续 3 个学习日未完成时，需考虑把 next_day 回退 1-2 天巩固，而不是继续往前推
-- 当前欠账：**0 天**（首周 7 天、第 2 周进阶篇 7 天全部收官闭环；第 2 周里程碑圆满达成）。
+- 当前欠账：**0 天**（首周 7 天、第 2 周 7 天及 Day 15–21 全部闭环；Day 22 今日实操中，Day 23 已预下发）。
+- **2026-12-04（周五，节奏锁定调整）**：用户确认今晚专注完成昨日尚未编码的 Day 22，已将 `next_day 锁定` 设为「是」，将 Day 23 暂标为「待定 / 待打卡（已预下发）」，待 Day 22 与 Day 23 依次通关后再恢复自动推进。
+- **2026-12-04（周五）**：正常下发 Day 23「第 3 周深化②：生产级 MCP 联合实战（第 3 周全栈收官）」，`next_day` 23→24，已下发 22→23，已完成维持 21，连续未完成 0→1（Day 22 仍为「进行中」，三个关卡待编码验收）。新建 `Day-23-第3周深化2-生产级MCP联合实战.md` 与 `learning/Daily/Day-23-第3周深化2-生产级MCP联合实战/` 纯契约双文件骨架（`isp_prod_mcp_server.py` + `day23.py`），并挂载至 `mkdocs.yml`。
 - **2026-11-27（周五，Day 18–60 路线图与生成规则重大重构）**：结合工作日夜间 2 小时（有效纯编码 ~90 分钟）时间预算与计算摄影/ISP 核心壁垒，保留 Day 1–17 原记录，重构 Day 18–60 全部 43 个夜间里程碑单元：①第 3 周收尾升级为 Context Engineering（Day 19）、运行时熔断护栏（Day 20）、ISP 研究助手 + MCP Server（Day 21）；②第 4–5 周压缩为 8 晚（Day 22–29），跳过重型本地推理/监控运维，转向 Prompt Caching + Redis、Async + SSE、Langfuse Cloud + Prometheus + `structlog`、Docker Compose + Locust；③第 6 周重构为 8 晚（Day 30–37），砍掉 AutoGen/CrewAI Demo，改为 4 晚 LangGraph + 2 晚 VLM 多模态（定性初筛+算子复核 MCP）+ 2 晚 Agent Eval；④第 7–8 周扩容至 23 晚（Day 38–60），项目一 8 晚、项目二 11 晚（2 个深度物理算子 + 3 个轻量确定性工具 + MCP + LangGraph + 参数白名单/HITL + SSE + Agent Eval）、简历与面试冲刺 4 晚。同步更新 `learning-roadmap.md`、`learning-progress.md`、`index.md`、`AGENTS.md`、`automation-prompt.md` 与 `Day-18-FunctionCalling实战.md`。
 - **2026-11-26（周四，提前通关 Day 17）**：Day 17「SQL & 数据库工具（Text-to-SQL Agent 实战）」圆满收官！手撕 `inspect_sqlite_schema`（`sqlite_master` 原始 DDL 提取）、`execute_safe_readonly_sql`（词法拦截 + `file:...?mode=ro` 物理只读双保险 + 结构化报错自愈）、以及 `run_sql_agent` 原生 Tool Calling 闭环。实战排查并修复末尾分号误杀、`not A or B` 优先级缺陷、`OperationalError` 非 JSON 可序列化报错，以及将 `db_path` 暴露在 `args_schema` 导致模型盲猜空库死循环的经典工程坑；最终将 `db_path` 收口为 `BaseTool` 私有属性 `self.db_path`，模型在 4 轮交互（`12877.52 ms`）内自主完成值域探查与 `badcase_records JOIN isp_configs` 多表关联查询，精准输出 `SA8155` / `FGF` / `v2.1` 高风险记录，三道关卡全绿灯通关！已完成 16→17，连续未完成维持 0，`next_day` 维持 18。代码与复盘笔记 `Gemini-Study.md` 已归档。
 - **2026-11-26 20:38 预下发 Day 18（周二 2026-12-01 学习日）**：用户确认预下发，按「零剧透纯契约铁律」（`learning/AGENTS.md`）新建 `Day-18-FunctionCalling实战.md` 与 `learning/Daily/Day-18-FunctionCalling实战/day18.py` 纯契约骨架。`next_day` 18→19，已下发 17→18，已完成维持 17，连续未完成 0。挂载 `mkdocs.yml`，全自动同步 GitHub Pages。
