@@ -140,7 +140,9 @@ class _MockToolCall:
 
 
 class _MockMessage:
-    def __init__(self, content: str = "", tool_calls: Optional[List[Any]] = None) -> None:
+    def __init__(
+        self, content: str = "", tool_calls: Optional[List[Any]] = None
+    ) -> None:
         self.content = content
         self.tool_calls = tool_calls or []
 
@@ -176,7 +178,9 @@ class ScriptedOpenAIClient:
     """与 openai.OpenAI 兼容的离线测试替身"""
 
     def __init__(self, script: List[Any]) -> None:
-        self.chat = type("ChatNamespace", (), {"completions": ScriptedChatCompletions(script)})()
+        self.chat = type(
+            "ChatNamespace", (), {"completions": ScriptedChatCompletions(script)}
+        )()
 
 
 # ==========================================
@@ -207,9 +211,36 @@ async def call_mcp_tool_guarded(
       {"ok": false, "error_type": "tool_error", "tool": tool_name, "message": "..."}。
     """
     # TODO 2A: 实现带超时隔离与异常结构化降级的 MCP 工具调用封装
-    raise NotImplementedError(
-        "【关卡 2A 待实现】：请实现 call_mcp_tool_guarded！完成后删除本行。"
-    )
+    try:
+        res = await asyncio.wait_for(
+            session.call_tool(tool_name, arguments), timeout_sec
+        )
+        msg_list = []
+        for c in res.content:
+            if getattr(c, "text", None):
+                msg_list.append(c.text)
+        return "\n".join(msg_list)
+
+    except (asyncio.TimeoutError, TimeoutError) as e:
+        return json.dumps(
+            {
+                "ok": False,
+                "error_type": "timeout",
+                "tool": tool_name,
+                "message": str(e),
+            },
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        return json.dumps(
+            {
+                "ok": False,
+                "error_type": "tool_error",
+                "tool": tool_name,
+                "message": str(e),
+            },
+            ensure_ascii=False,
+        )
 
 
 def call_openai_with_retry(
@@ -228,9 +259,18 @@ def call_openai_with_retry(
       3. 若遇到 FatalLLMError 或其他非暂态异常（如 400/401），必须 0 重试立即向上抛出。
     """
     # TODO 2B: 使用 tenacity 对暂态异常执行指数退避+抖动重试，对致命异常立即放行抛出
-    raise NotImplementedError(
-        "【关卡 2B 待实现】：请实现 call_openai_with_retry！完成后删除本行。"
+
+    @retry(
+        retry=retry_if_exception_type(TRANSIENT_LLM_EXCEPTIONS),
+        stop=stop_after_attempt(max_attempts),
+        wait=wait_exponential_jitter(initial=0.2, max=5),
+        reraise=True,
     )
+    def _invoke():
+        response = llm_call_fn()
+        return response
+
+    return _invoke()
 
 
 # ==========================================
@@ -266,9 +306,116 @@ async def run_prod_mcp_agent(
     4. 若耗尽 max_steps 仍未给出最终回答，返回 status="halted_max_steps" 的 ProdAgentResult。
     """
     # TODO 3: 实现多工具 MCP + 真实 LLM + 重试与双熔断全栈闭环
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 run_prod_mcp_agent！完成后删除本行。"
-    )
+
+    _tools = []
+    discovered_tools = []
+    called_tools = []
+    server_params = StdioServerParameters(command=sys.executable, args=[server_script])
+    async with stdio_client(server_params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools_result = await session.list_tools()
+            for tool in tools_result.tools:
+                _tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description or "",
+                            "parameters": tool.input_schema,
+                        },
+                    }
+                )
+                discovered_tools.append(tool.name)
+
+            discovered_tools = list(set(discovered_tools))
+
+            messages = [
+                {"role": "system", "content": "You are a helpful isp assistant."},
+                {"role": "user", "content": user_query},
+            ]
+
+            total_tokens = 0
+            for step in range(max_steps):
+
+                try:
+                    response = call_openai_with_retry(
+                        lambda: client.chat.completions.create(
+                            model=model,
+                            messages=messages,
+                            tools=_tools,
+                            temperature=0.0,
+                        )
+                    )
+
+                    if getattr(response.usage, "total_tokens", None):
+                        total_tokens += response.usage.total_tokens
+                    if total_tokens > token_budget:
+                        return ProdAgentResult(
+                            status="halted_token_budget",
+                            final_answer=f"Not get final answer within {token_budget} tokens",
+                            discovered_tools=discovered_tools,
+                            called_tools=called_tools,
+                            steps_used=step + 1,
+                            total_tokens=total_tokens,
+                            stop_reason=f"total_tokens: {total_tokens} > token_budget: {token_budget}",
+                        )
+
+                    msg_assit: Dict = normalize_sdk_message(response.choices[0].message)
+                    messages.append(msg_assit)
+
+                    if "tool_calls" not in msg_assit:
+                        return ProdAgentResult(
+                            status="completed",
+                            final_answer=msg_assit["content"],
+                            discovered_tools=discovered_tools,
+                            called_tools=called_tools,
+                            steps_used=step + 1,
+                            total_tokens=total_tokens,
+                            stop_reason=f"'tool_calls' not in msg_assit",
+                        )
+                    else:
+                        for tc in msg_assit["tool_calls"]:
+                            tool_id = tc["id"]
+                            tool_name = tc["function"]["name"]
+                            tool_args = tc["function"]["arguments"]
+
+                            tool_output = await call_mcp_tool_guarded(
+                                session,
+                                tool_name,
+                                json.loads(tool_args),
+                                tool_timeout_sec,
+                            )
+
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tool_id,
+                                    "content": tool_output,
+                                }
+                            )
+                            called_tools.append(tool_name)
+
+                except Exception as e:
+                    return ProdAgentResult(
+                        status="failed",
+                        final_answer="",
+                        discovered_tools=discovered_tools,
+                        called_tools=called_tools,
+                        steps_used=step + 1,
+                        total_tokens=total_tokens,
+                        stop_reason=str(e),
+                    )
+
+            return ProdAgentResult(
+                status="halted_max_steps",
+                final_answer=f"Not get final answer within {max_steps} steps",
+                discovered_tools=discovered_tools,
+                called_tools=called_tools,
+                steps_used=max_steps,
+                total_tokens=total_tokens,
+                stop_reason=f"Not get final answer within {max_steps} steps",
+            )
 
 
 # ==========================================
@@ -302,7 +449,9 @@ async def main() -> None:
 
             ok_res = await session.call_tool(
                 "query_isp_bug_db",
-                arguments={"sql": "SELECT id, chip, module, defect, severity FROM isp_bug_records WHERE chip='SA8155';"},
+                arguments={
+                    "sql": "SELECT id, chip, module, defect, severity FROM isp_bug_records WHERE chip='SA8155';"
+                },
             )
             ok_text = "".join(getattr(c, "text", "") for c in ok_res.content)
             if ok_res.is_error or not ok_text.lstrip().startswith("{"):
@@ -310,7 +459,9 @@ async def main() -> None:
                     f"【关卡 1 尚未通过】：query_isp_bug_db 未返回合法 JSON：{ok_text}"
                 )
             ok_json = json.loads(ok_text)
-            assert ok_json.get("ok") is True and ok_json.get("row_count") >= 2, f"合法查询失败: {ok_json}"
+            assert (
+                ok_json.get("ok") is True and ok_json.get("row_count") >= 2
+            ), f"合法查询失败: {ok_json}"
             print(f"   - 合法 SELECT 命中行数: {ok_json['row_count']}")
 
             bad_res = await session.call_tool(
@@ -332,9 +483,10 @@ async def main() -> None:
                 timeout_sec=0.25,
             )
             timeout_json = json.loads(timeout_out)
-            assert timeout_json.get("ok") is False and timeout_json.get("error_type") == "timeout", (
-                f"超时降级契约不符: {timeout_json}"
-            )
+            assert (
+                timeout_json.get("ok") is False
+                and timeout_json.get("error_type") == "timeout"
+            ), f"超时降级契约不符: {timeout_json}"
             print(f"   - 超时降级返回: {timeout_json}")
     print("✅ 关卡 1 与 关卡 2A 通过！")
 
@@ -352,7 +504,9 @@ async def main() -> None:
         return "recovered_ok"
 
     assert call_openai_with_retry(flaky_call, max_attempts=3) == "recovered_ok"
-    assert transient_attempts["n"] == 3, f"期望尝试 3 次，实际 {transient_attempts['n']}"
+    assert (
+        transient_attempts["n"] == 3
+    ), f"期望尝试 3 次，实际 {transient_attempts['n']}"
 
     fatal_attempts = {"n": 0}
 
@@ -364,7 +518,9 @@ async def main() -> None:
         call_openai_with_retry(fatal_call, max_attempts=3)
         raise AssertionError("致命异常未被抛出！")
     except FatalLLMError:
-        assert fatal_attempts["n"] == 1, f"致命异常不应重试！实际尝试 {fatal_attempts['n']} 次"
+        assert (
+            fatal_attempts["n"] == 1
+        ), f"致命异常不应重试！实际尝试 {fatal_attempts['n']} 次"
     print("✅ 关卡 2B 通过：暂态 3 次自愈、致命 1 次快速失败")
 
     # ------------------------------------------
@@ -377,7 +533,9 @@ async def main() -> None:
             _MockCompletion(
                 _MockMessage(
                     tool_calls=[
-                        _MockToolCall("tc_slow", "slow_diag_probe", '{"delay_sec": 1.0}')
+                        _MockToolCall(
+                            "tc_slow", "slow_diag_probe", '{"delay_sec": 1.0}'
+                        )
                     ]
                 ),
                 total_tokens=200,
@@ -397,8 +555,12 @@ async def main() -> None:
         token_budget=2000,
         tool_timeout_sec=0.25,
     )
-    assert heal_res.status == "completed" and heal_res.total_tokens == 380, f"自愈失败: {heal_res}"
-    print(f"   - 工具超时自愈通过: status={heal_res.status}, tokens={heal_res.total_tokens}")
+    assert (
+        heal_res.status == "completed" and heal_res.total_tokens == 380
+    ), f"自愈失败: {heal_res}"
+    print(
+        f"   - 工具超时自愈通过: status={heal_res.status}, tokens={heal_res.total_tokens}"
+    )
 
     budget_client = ScriptedOpenAIClient(
         [
@@ -428,8 +590,12 @@ async def main() -> None:
         max_steps=5,
         token_budget=900,
     )
-    assert budget_res.status == "halted_token_budget", f"未触发 Token 预算熔断: {budget_res}"
-    print(f"   - Token 预算熔断通过: status={budget_res.status}, tokens={budget_res.total_tokens}")
+    assert (
+        budget_res.status == "halted_token_budget"
+    ), f"未触发 Token 预算熔断: {budget_res}"
+    print(
+        f"   - Token 预算熔断通过: status={budget_res.status}, tokens={budget_res.total_tokens}"
+    )
 
     # ------------------------------------------
     # 测试 3B：真实 LLM + 多工具 MCP Server 全栈闭环
@@ -452,12 +618,18 @@ async def main() -> None:
         token_budget=12000,
         tool_timeout_sec=5.0,
     )
-    print(f"   - 状态: {real_res.status} | 步数: {real_res.steps_used} | Tokens: {real_res.total_tokens}")
+    print(
+        f"   - 状态: {real_res.status} | 步数: {real_res.steps_used} | Tokens: {real_res.total_tokens}"
+    )
     print(f"   - 调用工具轨迹: {real_res.called_tools}")
     print(f"   - 诊断结论摘要: {real_res.final_answer[:220]}...")
     assert real_res.status == "completed", f"真实 LLM 闭环未正常完成: {real_res}"
-    assert "query_isp_bug_db" in real_res.called_tools, "真实 LLM 应调用数据库查询工具！"
-    assert "search_isp_knowledge" in real_res.called_tools, "真实 LLM 应调用知识库检索工具！"
+    assert (
+        "query_isp_bug_db" in real_res.called_tools
+    ), "真实 LLM 应调用数据库查询工具！"
+    assert (
+        "search_isp_knowledge" in real_res.called_tools
+    ), "真实 LLM 应调用知识库检索工具！"
 
     print("\n" + "=" * 80)
     print("🎉 [PASSED]: Day 23 关卡全通！第 3 周生产级 MCP + 重试 + 双熔断全栈收官！")

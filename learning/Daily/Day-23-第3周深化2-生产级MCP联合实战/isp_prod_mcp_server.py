@@ -25,8 +25,7 @@ def init_isp_bug_db(db_path: Path = DB_PATH) -> None:
     """初始化本地测试用 ISP 历史缺陷数据库（开箱即用，幂等）"""
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.execute(
-            """
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS isp_bug_records (
                 id INTEGER PRIMARY KEY,
                 chip TEXT NOT NULL,
@@ -36,8 +35,7 @@ def init_isp_bug_db(db_path: Path = DB_PATH) -> None:
                 severity TEXT NOT NULL,
                 root_cause TEXT NOT NULL
             )
-            """
-        )
+            """)
         existing = conn.execute("SELECT COUNT(*) FROM isp_bug_records").fetchone()[0]
         if existing == 0:
             rows = [
@@ -180,9 +178,72 @@ def query_isp_bug_db(sql: str) -> str:
     - 必须同时在词法校验与 SQLite 连接模式（物理只读模式）两层保证数据库不可被篡改。
     """
     # TODO 1: 实现词法安全校验与 SQLite 物理只读查询，返回规范 JSON 字符串
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请在 isp_prod_mcp_server.py 中实现 query_isp_bug_db！完成后删除本行。"
-    )
+
+    error = None
+    res = {}
+
+    # 0. 多语句和高危语句拦截
+    upper_sql = sql.strip().rstrip(";").upper()
+
+    if ";" in upper_sql:
+        return json.dumps(
+            {
+                "ok": False,
+                "rows": [],
+                "row_count": 0,
+                "error": f'There exist multiple orders in "{sql}".',
+            }
+        )
+
+    if not (upper_sql.startswith("SELECT") or upper_sql.startswith("WITH")):
+        return json.dumps(
+            {
+                "ok": False,
+                "rows": [],
+                "row_count": 0,
+                "error": "Only SELECT or WITH statements are allowed.",
+            }
+        )
+
+    # 1. 打开数据库
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    cur = conn.cursor()
+
+    try:
+        # 2. 执行 SELECT 语句
+        cur.execute(sql)
+
+        # 3. 拿到查询出来的所有列名
+        columns = [col[0] for col in cur.description]
+
+        # 4. 获取行数据
+        rows = cur.fetchmany(20)
+
+        # 5. 把列名和每行数据 zip 拼成字典列表（结构化数据）
+        results = [dict(zip(columns, row)) for row in rows]
+
+        return json.dumps(
+            {
+                "ok": True,
+                "rows": results,
+                "row_count": len(rows),
+                "error": None,
+            },
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        return json.dumps(
+            {
+                "ok": False,
+                "rows": [],
+                "row_count": 0,
+                "error": str(e),
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":
