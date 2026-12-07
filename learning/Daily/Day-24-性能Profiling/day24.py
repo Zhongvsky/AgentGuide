@@ -85,8 +85,14 @@ def _build_mock_isp_logs(n_lines: int = 1200) -> List[str]:
 def _build_mock_corpus() -> List[Dict[str, str]]:
     """生成模拟 ISP 知识库文档（开箱即用）"""
     base = [
-        {"id": "doc_1", "text": "SA8155 FGF Halo guide_radius edge_weight overflow fix"},
-        {"id": "doc_2", "text": "ORIN TMC ColorCast highlight_rolloff chroma_ratio magenta"},
+        {
+            "id": "doc_1",
+            "text": "SA8155 FGF Halo guide_radius edge_weight overflow fix",
+        },
+        {
+            "id": "doc_2",
+            "text": "ORIN TMC ColorCast highlight_rolloff chroma_ratio magenta",
+        },
         {"id": "doc_3", "text": "SA8155 MFNR Ghosting motion_thresh dilate contour"},
         {"id": "doc_4", "text": "ANR dark noise variance snr envelope lowlight"},
     ]
@@ -190,9 +196,35 @@ def profile_with_cprofile(
     - 异常安全：即使 target_fn 内部抛出异常，也必须正确关闭 profiler 避免全局剖析状态泄漏。
     """
     # TODO 1: 实现 cProfile 采集、pstats 排序提取与毫秒级 FunctionStat 转换
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请实现 profile_with_cprofile！完成后删除本行。"
-    )
+
+    pr = cProfile.Profile()
+    result = pr.runcall(target_fn)
+
+    buf = io.StringIO()
+    ps = pstats.Stats(pr, stream=buf)
+
+    ps.sort_stats("cumtime")
+    ps.print_stats(top_n)
+
+    ps_stats_sorted: List = sorted(
+        ps.stats.items(), key=lambda x: x[1][3], reverse=True
+    )[:top_n]
+
+    top_stats = []
+    for k, v in ps_stats_sorted:
+        filename, lineno, funcname = k
+        _, total_calls, tottime, cumtime, _ = v
+        top_stats.append(
+            FunctionStat(
+                name=f"{filename}:{lineno}({funcname})",
+                ncalls=total_calls,
+                tottime_ms=tottime * 1000,
+                cumtime_ms=cumtime * 1000,
+            )
+        )
+    report_text = buf.getvalue()
+
+    return (result, top_stats, report_text)
 
 
 # ==========================================
@@ -217,8 +249,33 @@ def classify_pipeline_breakdown(
     - `bottleneck_stage` 必须为三阶段中耗时最高者（`"llm_rtt"` | `"retrieval"` | `"local_parse"`）。
     """
     # TODO 2: 实现三阶段耗时归因与瓶颈判定
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 classify_pipeline_breakdown！完成后删除本行。"
+
+    llm_rtt = 0
+    retrieval = 0
+    local_parse = 0
+
+    for stat in stats:
+        if "call_llm_rtt" in stat.name:
+            llm_rtt += stat.cumtime_ms
+        elif "retrieve_isp_docs" in stat.name:
+            retrieval += stat.cumtime_ms
+        elif "parse_isp_log_batch" in stat.name:
+            local_parse += stat.cumtime_ms
+
+    max_time = max(llm_rtt, retrieval, local_parse)
+    if max_time == llm_rtt:
+        bottleneck_stage = "llm_rtt"
+    elif max_time == retrieval:
+        bottleneck_stage = "retrieval"
+    elif max_time == local_parse:
+        bottleneck_stage = "local_parse"
+
+    return StageBreakdown(
+        llm_rtt_ms=llm_rtt,
+        retrieval_ms=retrieval,
+        local_parse_ms=local_parse,
+        total_ms=total_ms,
+        bottleneck_stage=bottleneck_stage,
     )
 
 
@@ -236,9 +293,33 @@ def parse_isp_log_batch_fast(log_lines: List[str]) -> List[Dict[str, str]]:
     - 消除循环内重复正则编译与无意义的 JSON 往返序列化/反序列化开销。
     """
     # TODO 3A: 实现等价优化版日志解析函数
-    raise NotImplementedError(
-        "【关卡 3A 待实现】：请实现 parse_isp_log_batch_fast！完成后删除本行。"
+
+    parsed: List[Dict[str, str]] = []
+    pat1 = re.compile(
+        r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<chip>[A-Z0-9]+)\]\[(?P<module>[A-Z0-9]+)\]\[(?P<sev>P\d)\]\s+(?P<body>.+)$"
     )
+    pat2 = re.compile(r"^([a-zA-Z0-9_]+)=([^\s]+)$")
+    for line in log_lines:
+
+        m = pat1.match(line)
+        if not m:
+            continue
+        kv_pairs: Dict[str, str] = {}
+        for token in m.group("body").strip().split():
+            kv_m = pat2.match(token)
+            if kv_m:
+                kv_pairs[kv_m.group(1)] = kv_m.group(2)
+
+        parsed.append(
+            {
+                "ts": m.group("ts"),
+                "chip": m.group("chip"),
+                "module": m.group("module"),
+                "severity": m.group("sev"),
+                "metrics": kv_pairs,
+            },
+        )
+    return parsed
 
 
 def optimize_local_parse_and_compare(
@@ -259,8 +340,42 @@ def optimize_local_parse_and_compare(
        - `speedup_ratio = baseline_total_ms / optimized_total_ms`
     """
     # TODO 3B: 实现语义等价校验与优化前后 A/B Profiling 对照
-    raise NotImplementedError(
-        "【关卡 3B 待实现】：请实现 optimize_local_parse_and_compare！完成后删除本行。"
+
+    assert parse_isp_log_batch_fast(log_lines) == parse_isp_log_batch(log_lines), "Fuck"
+
+    corpus = _build_mock_corpus()
+
+    t0 = time.perf_counter()
+    _, stats_base, _ = profile_with_cprofile(
+        lambda: run_isp_diag_pipeline_baseline(
+            log_lines, queries, corpus, parse_fn=parse_isp_log_batch
+        ),
+        30,
+    )
+    t1 = time.perf_counter()
+    _, stats_fast, _ = profile_with_cprofile(
+        lambda: run_isp_diag_pipeline_baseline(
+            log_lines, queries, corpus, parse_fn=parse_isp_log_batch_fast
+        ),
+        30,
+    )
+    t2 = time.perf_counter()
+
+    tt_base = (t1 - t0) * 1000
+    tt_fast = (t2 - t1) * 1000
+
+    sb_base = classify_pipeline_breakdown(stats_base, tt_base)
+    sb_fast = classify_pipeline_breakdown(stats_fast, tt_fast)
+
+    return OptimizationReport(
+        baseline_parse_ms=sb_base.local_parse_ms,
+        optimized_parse_ms=sb_fast.local_parse_ms,
+        parse_reduction_pct=(sb_base.local_parse_ms - sb_fast.local_parse_ms)
+        / sb_base.local_parse_ms
+        * 100,
+        baseline_total_ms=tt_base,
+        optimized_total_ms=tt_fast,
+        speedup_ratio=(tt_base / tt_fast),
     )
 
 
@@ -297,7 +412,9 @@ def main() -> None:
     print(f"   - 端到端实测总耗时: {total_ms:.2f} ms | 采集函数数: {len(top_stats)}")
     print("   - Top 5 热点函数:")
     for st in top_stats[:5]:
-        print(f"     · {st.name:<40} | calls={st.ncalls:<5} | tot={st.tottime_ms:7.2f}ms | cum={st.cumtime_ms:7.2f}ms")
+        print(
+            f"     · {st.name:<40} | calls={st.ncalls:<5} | tot={st.tottime_ms:7.2f}ms | cum={st.cumtime_ms:7.2f}ms"
+        )
     print("✅ 关卡 1 通过！")
 
     # ------------------------------------------
@@ -330,9 +447,9 @@ def main() -> None:
         f"   - 端到端总耗时: {opt_report.baseline_total_ms:.2f} ms -> {opt_report.optimized_total_ms:.2f} ms "
         f"(加速比 {opt_report.speedup_ratio:.2f}x)"
     )
-    assert opt_report.parse_reduction_pct >= 40.0, (
-        f"解析优化幅度未达 40% 门槛: {opt_report.parse_reduction_pct:.1f}%"
-    )
+    assert (
+        opt_report.parse_reduction_pct >= 40.0
+    ), f"解析优化幅度未达 40% 门槛: {opt_report.parse_reduction_pct:.1f}%"
     assert opt_report.speedup_ratio > 1.0, f"端到端未见加速: {opt_report}"
 
     print("\n" + "=" * 80)

@@ -11,15 +11,15 @@
 
 ## 当前状态
 
-- **next_day**: 25（下一个待下发的学习日）
-- **next_day 锁定**: 否（Day 22–23 均已通关，Day 24 已预下发待打卡）
-- **已下发学习日数**: 24
-- **已完成学习日数**: 23（Day 1–23 全通，第 3 周全栈收官！Day 24 已预下发待打卡）
+- **next_day**: 26（下一个待下发的学习日）
+- **next_day 锁定**: 否（Day 24 已通关，Day 25 已预下发待打卡）
+- **已下发学习日数**: 25
+- **已完成学习日数**: 24（Day 1–24 全通，第 4–5 周首战告捷！Day 25 已预下发待打卡）
 - **连续未完成**: 0
 - **待下发草稿**: 无
 - **路线图**: learning/learning-roadmap.md
 - **任务卡目录**: learning/learning-cards/
-- **当前阶段**: 第 3 周全栈收官完成，准备进入第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 24–31）
+- **当前阶段**: 第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 24–31，已完成 Day 24）
 
 ## 打卡记录
 
@@ -49,7 +49,8 @@
 | 21 | 2026-12-02 周三 | ISP 研究助手与 MCP 初探 | ①`MCPServer` 封装 ISP 知识检索 Server ②`stdio_client` 异步发现与调用 ③ISP 研究助手全链路闭环 | 已完成 | 手撕 `MCPServer`（`search_isp_knowledge`）、`stdio_client` + `ClientSession` 跨进程工具发现与调用、以及长会话复用的 ISP 研究助手闭环；攻克 `sorted(hits.items())`、大小写/空串分词对齐、`mcp` v2 蛇形属性 `tool.input_schema`、`CallToolResult.content` 文本提取与 `discovered_tools` 契约对齐，三关全绿灯通关，第 3 周里程碑圆满收官！ |
 | 22 | 2026-12-04 周五 | 第 3 周深化①：真实 LLM + Context 持久化闭环 | ①SDK `tool_calls` 归一化与首尾截断 ②原子组保护上下文裁剪 ③真实 LLM + SQLite 两轮续聊 | 已完成 | 手撕 SDK `tool_calls` 纯字典归一化、首尾保留截断、原子组打包切片裁剪及真实 LLM + SQLite 两轮续聊；排查并修复 `tool_calls={}` 初始化类型错、`tool_id` vs `tool_call_id` 协议键名及 `history_length` 残留 `UnboundLocalError`（被大模型在 Turn 1/2 诚实捕获自报），最终并发调用双工具并基于持久化历史精准回答续聊追问，全绿灯通关！ |
 | 23 | 2026-12-05 周六 | 第 3 周深化②：生产级 MCP 联合实战 | ①多工具 MCP Server 只读查库 ②`asyncio.wait_for` 超时降级与 `tenacity` 重试 ③真实 LLM + 双熔断全栈闭环 | 已完成 | 手撕多工具 MCP Server 只读 SQLite 查库（词法+`mode=ro`）、`asyncio.wait_for` 异步超时降级 JSON、`tenacity` 暂态退避重试 vs 致命 0 重试、以及 `max_steps`+`token_budget` 双熔断闭环；排查并修复 `typing.List` 误实例化、`call_openai_with_retry` 传值未传 lambda、`usage` 判空、`dict` 属性访问、`await` 遗漏及 `ProdAgentResult` 空值校验，真实 LLM 2 步（2706 tok）并发/联合调用 `query_isp_bug_db` 与 `search_isp_knowledge` 输出完整 SA8155 FGF Halo 调参建议，全绿灯通关，第 3 周全栈收官！ |
-| 24 | 待定 | 性能 Profiling（cProfile / py-spy） | ①`cProfile` 采集与排序 ②三阶段耗时归因拆解 ③本地解析等价优化与 A/B 对比 | 待打卡 | — |
+| 24 | 2026-12-07 周一 | 性能 Profiling（cProfile / py-spy） | ①`cProfile` 采集与排序 ②三阶段耗时归因拆解 ③本地解析等价优化与 A/B 对比 | 已完成 | 手撕 `profile_with_cprofile`（`runcall` 异常安全 + 毫秒级 `FunctionStat`）、三阶段耗时归因拆解（`llm_rtt` / `retrieval` / `local_parse`）及预编译正则+去冗余 JSON 往返等价优化；排查并修复 `ps.stats` 字典无序与截断、`total_ms` 口径、`str.split()` 遗漏及端到端对比目标偏差；实测本地解析 `39.87 ms -> 11.70 ms`（-70.6%），端到端 `215.44 ms -> 188.27 ms`（1.14x），全绿灯通关 |
+| 25 | 待定 | 分层缓存优化（API Prompt Caching + Redis） | ①Prompt 前缀稳定构造与 SHA-256 校验 ②`redis.asyncio` 确定性 Key 与异步缓存 ③冷/热流量 A/B 量化对比 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 
