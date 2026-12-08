@@ -94,3 +94,4 @@ nav:
       - Day 23 - 第 3 周深化②：生产级 MCP 联合实战: learning-cards/Day-23-第3周深化2-生产级MCP联合实战.md
       - Day 24 - 性能 Profiling（cProfile / py-spy）: learning-cards/Day-24-性能Profiling.md
       - Day 25 - 分层缓存优化（Prompt Caching + Redis）: learning-cards/Day-25-分层缓存优化.md
+      - Day 26 - FastAPI 异步化（AsyncOpenAI / httpx）: learning-cards/Day-26-FastAPI异步化.md

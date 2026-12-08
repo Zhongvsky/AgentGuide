@@ -201,9 +201,7 @@ def probe_real_llm_prefix_cache(
     """尝试向本地兼容模型端点发两次长前缀请求，观察 usage 中的 cached_tokens 字段（开箱即用）"""
     cfg = get_llm_config()
     try:
-        client = OpenAI(
-            base_url=cfg["base_url"], api_key=cfg["api_key"], timeout=12.0
-        )
+        client = OpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"], timeout=12.0)
         for idx, msgs in enumerate([messages_a, messages_b], start=1):
             resp = client.chat.completions.create(
                 model=cfg["model"],
@@ -220,7 +218,9 @@ def probe_real_llm_prefix_cache(
                 f"   - 真实端点请求 #{idx}: prompt_tokens={prompt_tok}, cached_tokens={cached_tok}"
             )
     except Exception as exc:
-        print(f"   - [提示] 本地模型端点不可达或不支持工具前缀探针，已跳过在线探测: {exc}")
+        print(
+            f"   - [提示] 本地模型端点不可达或不支持工具前缀探针，已跳过在线探测: {exc}"
+        )
 
 
 # ==========================================
@@ -252,9 +252,23 @@ def build_cacheable_messages(
          且必须与传入的 `tools_schema` 深拷贝隔离（不可原地篡改输入列表）。
     """
     # TODO 1A: 构造稳定前缀消息列表与规范排序的工具 Schema
-    raise NotImplementedError(
-        "【关卡 1A 待实现】：请实现 build_cacheable_messages！完成后删除本行。"
+
+    messages = []
+    messages.append({"role": "system", "content": system_spec})
+    messages.append(
+        {"role": "user", "content": f"[request_time: {request_time}]\n" + user_query}
     )
+
+    canonical_tools = sorted(
+        copy.deepcopy(tools_schema),
+        key=lambda tool: (
+            str(tool["function"].get("name", ""))
+            if isinstance(tool.get("function"), dict)
+            else str(tool.get("name", ""))
+        ),
+    )
+
+    return (messages, canonical_tools)
 
 
 def compute_prefix_cache_metrics(
@@ -273,8 +287,40 @@ def compute_prefix_cache_metrics(
     - `estimated_prefix_tokens` 为静态前缀文本总字符数按 `max(1, len(text) // 4)` 估算的整数。
     """
     # TODO 1B: 计算两次请求的静态前缀 SHA-256 指纹并输出 PrefixCacheCheck
-    raise NotImplementedError(
-        "【关卡 1B 待实现】：请实现 compute_prefix_cache_metrics！完成后删除本行。"
+
+    message_sys_a = {}
+    for msg in messages_a:
+        if msg["role"] == "system":
+            message_sys_a = msg
+            break
+    data_a = {"message_sys": message_sys_a, "canonical_tools": tools_a}
+    canonical_str_a = json.dumps(
+        data_a,
+        sort_keys=True,  # 递归对所有层级的字典按 key 升序排列
+        ensure_ascii=False,  # 保留中文原样，避免转义差异
+        separators=(",", ":"),  # 去掉多余空格，生成最紧凑的唯一串
+    )
+    prefix_hash_a = hashlib.sha256(canonical_str_a.encode("utf-8")).hexdigest()
+
+    message_sys_b = {}
+    for msg in messages_b:
+        if msg["role"] == "system":
+            message_sys_b = msg
+            break
+    data_b = {"message_sys": message_sys_b, "canonical_tools": tools_b}
+    canonical_str_b = json.dumps(
+        data_b,
+        sort_keys=True,  # 递归对所有层级的字典按 key 升序排列
+        ensure_ascii=False,  # 保留中文原样，避免转义差异
+        separators=(",", ":"),  # 去掉多余空格，生成最紧凑的唯一串
+    )
+    prefix_hash_b = hashlib.sha256(canonical_str_b.encode("utf-8")).hexdigest()
+
+    return PrefixCacheCheck(
+        prefix_hash_a=prefix_hash_a,
+        prefix_hash_b=prefix_hash_b,
+        is_prefix_reusable=(prefix_hash_a == prefix_hash_b),
+        estimated_prefix_tokens=max(1, len(canonical_str_a) // 4),
     )
 
 
@@ -293,9 +339,18 @@ def make_cache_key(namespace: str, payload: Dict[str, Any]) -> str:
     - `namespace` 为空或空白字符串时应抛出 `ValueError`。
     """
     # TODO 2A: 实现规范化哈希 Cache Key 生成器
-    raise NotImplementedError(
-        "【关卡 2A 待实现】：请实现 make_cache_key！完成后删除本行。"
+    canonical_str = json.dumps(
+        payload,
+        sort_keys=True,  # 递归对所有层级的字典按 key 升序排列
+        ensure_ascii=False,  # 保留中文原样，避免转义差异
+        separators=(",", ":"),  # 去掉多余空格，生成最紧凑的唯一串
     )
+    sha256_hex = hashlib.sha256(canonical_str.encode("utf-8")).hexdigest()
+
+    if namespace.strip():
+        return f"{namespace}:{sha256_hex}"
+    else:
+        raise ValueError("namespace is None or Null")
 
 
 class AsyncRedisCache:
@@ -325,8 +380,35 @@ class AsyncRedisCache:
         5. 边界要求：不得将 `None` 作为有效计算结果写入缓存；若缓存里存在损坏的不可解析 JSON，应按未命中安全回源覆盖。
         """
         # TODO 2B: 实现 AsyncRedisCache.get_or_compute
-        raise NotImplementedError(
-            "【关卡 2B 待实现】：请实现 AsyncRedisCache.get_or_compute！完成后删除本行。"
+        if ttl_sec <= 0:
+            raise ValueError("ttl_sec must be positive.")
+
+        t0 = time.perf_counter()
+        key = make_cache_key(namespace, payload)
+
+        raw = await self.client.get(key)
+        if raw:
+            try:
+                value = json.loads(raw)
+                self.hits += 1
+                elapsed_ms = (time.perf_counter() - t0) * 1000
+                return CacheLookupResult(
+                    key=key, cache_hit=True, value=value, elapsed_ms=elapsed_ms
+                )
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        value = await compute_fn()
+        if value is not None:
+            await self.client.set(
+                key,
+                json.dumps(value, ensure_ascii=False),
+                ex=ttl_sec,
+            )
+        self.misses += 1
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        return CacheLookupResult(
+            key=key, cache_hit=False, value=value, elapsed_ms=elapsed_ms
         )
 
 
@@ -357,8 +439,43 @@ async def run_cached_isp_pipeline_ab(
        - `speedup_ratio`: `cold_avg_ms / warm_avg_ms`
     """
     # TODO 3: 实现冷/热路径耗时采集与 CacheABReport 统计
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 run_cached_isp_pipeline_ab！完成后删除本行。"
+    worknum = len(workload)
+
+    t0 = time.perf_counter()
+    for chip, module, defect in workload:
+        await mock_rag_retrieve(chip, module, defect)
+        await mock_deterministic_isp_tool(
+            "calc_halo_sdf", {"chip": chip, "module": module}
+        )
+    cold_avg_ms = (time.perf_counter() - t0) * 1000.0 / worknum
+
+    hits0 = cache.hits
+    t1 = time.perf_counter()
+    for chip, module, defect in workload:
+        await cache.get_or_compute(
+            namespace="rag",
+            payload={"chip": chip, "module": module, "defect": defect},
+            ttl_sec=ttl_sec,
+            compute_fn=lambda: mock_rag_retrieve(chip, module, defect),
+        )
+        await cache.get_or_compute(
+            namespace="tool",
+            payload={"chip": chip, "module": module, "tool": "calc_halo_sdf"},
+            ttl_sec=ttl_sec,
+            compute_fn=lambda: mock_deterministic_isp_tool(
+                "calc_halo_sdf", {"chip": chip, "module": module}
+            ),
+        )
+    warm_avg_ms = (time.perf_counter() - t1) * 1000.0 / worknum
+
+    total_requests = worknum * 2
+    return CacheABReport(
+        total_requests=total_requests,
+        cache_hits=cache.hits - hits0,
+        hit_rate_pct=(cache.hits - hits0) / total_requests * 100,
+        cold_avg_ms=cold_avg_ms,
+        warm_avg_ms=warm_avg_ms,
+        speedup_ratio=cold_avg_ms / warm_avg_ms,
     )
 
 
@@ -394,7 +511,9 @@ async def main() -> None:
     )
 
     assert len(msgs_a) >= 2 and msgs_a[0]["role"] == "system", "首条消息必须为 system"
-    assert "2026-12-08" not in msgs_a[0]["content"], "动态时间戳绝不能混入 system 前缀！"
+    assert (
+        "2026-12-08" not in msgs_a[0]["content"]
+    ), "动态时间戳绝不能混入 system 前缀！"
     assert [t["function"]["name"] for t in canon_tools_a] == [
         t["function"]["name"] for t in canon_tools_b
     ], "工具列表未按确定性顺序排序！"
@@ -418,7 +537,9 @@ async def main() -> None:
     print("🔍 【测试 2：关卡 2 Redis 异步缓存层（redis.asyncio）】")
     key1 = make_cache_key("rag", {"chip": "SA8155", "meta": {"b": 2, "a": 1}})
     key2 = make_cache_key("rag", {"meta": {"a": 1, "b": 2}, "chip": "SA8155"})
-    assert key1 == key2 and key1.startswith("rag:"), f"Cache Key 规范化异常: {key1} vs {key2}"
+    assert key1 == key2 and key1.startswith(
+        "rag:"
+    ), f"Cache Key 规范化异常: {key1} vs {key2}"
 
     redis_client, backend_label = await create_redis_client()
     print(f"   - Redis 后端连接模式: {backend_label}")
@@ -446,7 +567,9 @@ async def main() -> None:
         r2 = await cache.get_or_compute(
             "tool", {"roi": "edge", "chip": "SA8155"}, 60, _sample_compute
         )
-        assert r1.cache_hit is False and r2.cache_hit is True, "二次相同语义请求未命中缓存！"
+        assert (
+            r1.cache_hit is False and r2.cache_hit is True
+        ), "二次相同语义请求未命中缓存！"
         assert call_counter["n"] == 1, f"回源计算次数应为 1，实际为 {call_counter['n']}"
         print(
             f"   - 首查 Miss: {r1.elapsed_ms:.2f} ms | 二查 Hit: {r2.elapsed_ms:.2f} ms | "
@@ -489,7 +612,9 @@ async def main() -> None:
         probe_real_llm_prefix_cache(msgs_a, msgs_b, canon_tools_a)
 
         print("\n" + "=" * 80)
-        print("🎉 [PASSED]: Day 25 关卡全通！Prompt Caching 前缀规范与 Redis 分层缓存验证完成！")
+        print(
+            "🎉 [PASSED]: Day 25 关卡全通！Prompt Caching 前缀规范与 Redis 分层缓存验证完成！"
+        )
         print("=" * 80)
     finally:
         try:
