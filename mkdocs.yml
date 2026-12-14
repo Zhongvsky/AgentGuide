@@ -95,3 +95,4 @@ nav:
       - Day 24 - 性能 Profiling（cProfile / py-spy）: learning-cards/Day-24-性能Profiling.md
       - Day 25 - 分层缓存优化（Prompt Caching + Redis）: learning-cards/Day-25-分层缓存优化.md
       - Day 26 - FastAPI 异步化（AsyncOpenAI / httpx）: learning-cards/Day-26-FastAPI异步化.md
+      - Day 27 - SSE 流式输出（StreamingResponse）: learning-cards/Day-27-SSE流式输出.md

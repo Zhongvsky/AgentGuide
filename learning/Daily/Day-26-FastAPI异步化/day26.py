@@ -181,9 +181,7 @@ async def mock_llm_summary_fn(
     """模拟异步大模型最终归纳总结（开箱即用）"""
     await asyncio.sleep(0.015)
     ok_tools = [r.tool_name for r in tool_results if r.ok]
-    return (
-        f"综合 {len(rag_results)} 条规范、成功算子 {ok_tools} 与 Halo 评分 {cpu_score}，建议适度下调 guide_radius。"
-    )
+    return f"综合 {len(rag_results)} 条规范、成功算子 {ok_tools} 与 Halo 评分 {cpu_score}，建议适度下调 guide_radius。"
 
 
 async def probe_async_openai_concurrent() -> None:
@@ -212,7 +210,9 @@ async def probe_async_openai_concurrent() -> None:
         for idx, ans in enumerate(answers, start=1):
             print(f"   - 响应 #{idx}: {ans[:60]}...")
     except Exception as exc:
-        print(f"   - [提示] 本地模型端点不可达或请求超时，已跳过 AsyncOpenAI 探针: {exc}")
+        print(
+            f"   - [提示] 本地模型端点不可达或请求超时，已跳过 AsyncOpenAI 探针: {exc}"
+        )
     finally:
         try:
             await client.close()
@@ -249,9 +249,67 @@ async def dispatch_tools_concurrently(
        - 每条结果需准确记录单次耗时 `elapsed_ms`。
     """
     # TODO 1: 实现并发工具调度与单点超时/异常隔离降级
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请实现 dispatch_tools_concurrently！完成后删除本行。"
+
+    async def _run(tool_call: ToolCallSpec, timeout=timeout_sec):
+        tool_id = tool_call.call_id
+        tool_name = tool_call.tool_name
+        tool_args = tool_call.args
+
+        if tool_name not in tool_registry:
+            return ToolExecResult(
+                call_id=tool_id,
+                tool_name=tool_name,
+                ok=False,
+                output=None,
+                error=f"Not found {tool_name} in tool_registry",
+                elapsed_ms=0,
+            )
+
+        t0 = time.perf_counter()
+
+        try:
+            tool_out = await asyncio.wait_for(
+                tool_registry[tool_name](tool_args), timeout
+            )
+            return ToolExecResult(
+                call_id=tool_id,
+                tool_name=tool_name,
+                ok=True,
+                output=tool_out,
+                error=None,
+                elapsed_ms=(time.perf_counter() - t0) * 1000,
+            )
+        except TimeoutError:
+            return ToolExecResult(
+                call_id=tool_id,
+                tool_name=tool_name,
+                ok=False,
+                output=None,
+                error=f"TimeoutError: the tool_call time is more than {timeout}",
+                elapsed_ms=(time.perf_counter() - t0) * 1000,
+            )
+        except Exception as e:
+            return ToolExecResult(
+                call_id=tool_id,
+                tool_name=tool_name,
+                ok=False,
+                output=None,
+                error=str(e) or type(e).__name__,
+                elapsed_ms=(time.perf_counter() - t0) * 1000,
+            )
+
+    if timeout_sec <= 0:
+        raise ValueError("timeout_sec cannot be negative.")
+
+    if not tool_calls:
+        return []
+
+    res_list = await asyncio.gather(
+        *[_run(tool_call=tc, timeout=timeout_sec) for tc in tool_calls],
+        # return_exceptions=True,
     )
+
+    return res_list
 
 
 # ==========================================
@@ -277,10 +335,37 @@ class AsyncISPServiceClient:
            - 若某条请求出现非 2xx 状态码或网络/解析异常，不得拖垮整批查询，
              该条降级返回 `{"query": q, "error": "..."}`。
         """
+
         # TODO 2A: 实现 httpx.AsyncClient 并发批量 RAG 请求与单点降级
-        raise NotImplementedError(
-            "【关卡 2A 待实现】：请实现 AsyncISPServiceClient.fetch_rag_batch！完成后删除本行。"
+
+        if not queries:
+            return []
+
+        resp_list = await asyncio.gather(
+            *[self.http_client.post("/rag/query", json={"query": q}) for q in queries],
+            return_exceptions=True,
         )
+
+        output_list = []
+        for q, resp in zip(queries, resp_list):
+            if (not isinstance(resp, BaseException)) and resp.is_success:
+                try:
+                    output_list.append(resp.json())
+                except:
+                    output_list.append({"query": q, "error": f"resp.json() failed"})
+            else:
+                output_list.append(
+                    {
+                        "query": q,
+                        "error": (
+                            f"status_code is {resp.status_code}"
+                            if not isinstance(resp, BaseException)
+                            else (str(resp) or type(resp).__name__)
+                        ),
+                    }
+                )
+
+        return output_list
 
     async def run_cpu_operator_nonblocking(
         self, image_matrix: List[List[float]]
@@ -293,9 +378,11 @@ class AsyncISPServiceClient:
         - 执行期间不得冻结当前 asyncio 事件循环（并发协程及心跳定时器必须可正常调度推进）。
         """
         # TODO 2B: 实现 CPU 密集算子的非阻塞异步卸载
-        raise NotImplementedError(
-            "【关卡 2B 待实现】：请实现 AsyncISPServiceClient.run_cpu_operator_nonblocking！完成后删除本行。"
-        )
+        try:
+            score = await asyncio.to_thread(sync_heavy_halo_kernel, image_matrix)
+        except:
+            score = -1  # means something wrong
+        return score
 
 
 # ==========================================
@@ -321,9 +408,33 @@ def create_async_isp_app(
     - 计算端到端 `elapsed_ms` 并组装返回 `DiagnoseResponse`。
     """
     # TODO 3A: 构建 FastAPI 应用与并发编排的 POST /diagnose 路由
-    raise NotImplementedError(
-        "【关卡 3A 待实现】：请实现 create_async_isp_app！完成后删除本行。"
-    )
+
+    app = FastAPI()
+
+    @app.post("/diagnose", response_model=DiagnoseResponse)
+    async def _run(req: DiagnoseRequest) -> DiagnoseResponse:
+        t0 = time.perf_counter()
+
+        isp_service_client = AsyncISPServiceClient(http_client)
+
+        rag_results, tool_results, cpu_score = await asyncio.gather(
+            isp_service_client.fetch_rag_batch(req.queries),
+            dispatch_tools_concurrently(req.tool_calls, tool_registry),
+            isp_service_client.run_cpu_operator_nonblocking(req.image_matrix),
+        )
+
+        summary = await llm_summary_fn(rag_results, tool_results, cpu_score)
+
+        return DiagnoseResponse(
+            image_id=req.image_id,
+            rag_results=rag_results,
+            tool_results=tool_results,
+            cpu_score=cpu_score,
+            summary=summary,
+            elapsed_ms=(time.perf_counter() - t0) * 1000,
+        )
+
+    return app
 
 
 async def benchmark_async_endpoint(
@@ -347,8 +458,50 @@ async def benchmark_async_endpoint(
          与 `speedup_ratio`（`serial_avg_ms / async_avg_ms`）。
     """
     # TODO 3B: 实现串行 vs 异步并发基准对照与事件循环心跳检测
-    raise NotImplementedError(
-        "【关卡 3B 待实现】：请实现 benchmark_async_endpoint！完成后删除本行。"
+
+    heartbeat_ticks = 0
+    cpu_stop = False
+
+    async def _cpu_heartbeat() -> None:
+        nonlocal heartbeat_ticks
+        while not cpu_stop:
+            await asyncio.sleep(0.01)
+            heartbeat_ticks += 1
+
+    if concurrency <= 0:
+        raise ValueError("concurrency <= 0")
+
+    t0 = time.perf_counter()
+    for _ in range(concurrency):
+        await serial_fn(sample_req)
+    serial_avg_ms = (time.perf_counter() - t0) * 1000 / concurrency
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+
+        hb_task = asyncio.create_task(_cpu_heartbeat())
+        try:
+            t1 = time.perf_counter()
+            resp_list = await asyncio.gather(
+                *[
+                    client.post("/diagnose", json=sample_req.model_dump())
+                    for _ in range(concurrency)
+                ]
+            )
+            for resp in resp_list:
+                if not resp.is_success:
+                    raise ValueError()
+            async_avg_ms = (time.perf_counter() - t1) * 1000 / concurrency
+        finally:
+            cpu_stop = True
+            await hb_task
+
+    return AsyncBenchmarkReport(
+        serial_avg_ms=serial_avg_ms,
+        async_avg_ms=async_avg_ms,
+        speedup_ratio=serial_avg_ms / async_avg_ms,
+        heartbeat_ticks=heartbeat_ticks,
     )
 
 
@@ -387,12 +540,20 @@ async def main() -> None:
         )
         batch_ms = (time.perf_counter() - t_start) * 1000.0
         print(f"   - 5 路混合工具并发总耗时: {batch_ms:.1f} ms")
-        assert [r.call_id for r in results] == ["c1", "c2", "c3", "c4", "c5"], "结果顺序错乱！"
+        assert [r.call_id for r in results] == [
+            "c1",
+            "c2",
+            "c3",
+            "c4",
+            "c5",
+        ], "结果顺序错乱！"
         assert results[0].ok is True and results[1].ok is True, "正常工具应成功返回！"
         assert results[2].ok is False and results[2].error, "超时工具应结构化降级！"
         assert results[3].ok is False and results[3].error, "异常工具应结构化降级！"
         assert results[4].ok is False and results[4].error, "未知工具应结构化降级！"
-        assert batch_ms < 400.0, f"未实现真正并发或超时未生效，耗时过高: {batch_ms:.1f} ms"
+        assert (
+            batch_ms < 400.0
+        ), f"未实现真正并发或超时未生效，耗时过高: {batch_ms:.1f} ms"
         print("✅ 关卡 1 通过！")
 
         # ------------------------------------------
@@ -409,7 +570,11 @@ async def main() -> None:
         rag_ms = (time.perf_counter() - t_rag) * 1000.0
         print(f"   - 3 路 RAG 并发耗时: {rag_ms:.1f} ms")
         assert len(rag_batch) == 3
-        assert "top_doc" in rag_batch[0] and "error" in rag_batch[1] and "top_doc" in rag_batch[2]
+        assert (
+            "top_doc" in rag_batch[0]
+            and "error" in rag_batch[1]
+            and "top_doc" in rag_batch[2]
+        )
         assert rag_ms < 130.0, f"RAG 请求似乎是串行执行: {rag_ms:.1f} ms"
 
         # 验证 CPU 算子卸载不会阻塞同循环心跳
@@ -432,9 +597,9 @@ async def main() -> None:
             await hb_task
 
         print(f"   - CPU 算子评分: {score} | 执行期间事件循环心跳次数: {cpu_ticks}")
-        assert score > 0.0 and cpu_ticks >= 3, (
-            f"CPU 算子疑似阻塞了 asyncio 事件循环（心跳仅 {cpu_ticks} 次）！"
-        )
+        assert (
+            score > 0.0 and cpu_ticks >= 3
+        ), f"CPU 算子疑似阻塞了 asyncio 事件循环（心跳仅 {cpu_ticks} 次）！"
         print("✅ 关卡 2 通过！")
 
         # ------------------------------------------
@@ -447,8 +612,12 @@ async def main() -> None:
             image_id="img_night_001",
             queries=["SA8155 FGF Halo", "SA8155 edge_weight"],
             tool_calls=[
-                ToolCallSpec(call_id="t1", tool_name="calc_halo_sdf", args={"roi": "face"}),
-                ToolCallSpec(call_id="t2", tool_name="calc_noise_envelope", args={"iso": 1600}),
+                ToolCallSpec(
+                    call_id="t1", tool_name="calc_halo_sdf", args={"roi": "face"}
+                ),
+                ToolCallSpec(
+                    call_id="t2", tool_name="calc_noise_envelope", args={"iso": 1600}
+                ),
             ],
             image_matrix=[[12.0, 45.0], [190.0, 240.0]],
         )
@@ -494,10 +663,12 @@ async def main() -> None:
             f"异步并发摊销均值: {report.async_avg_ms:.2f} ms (加速比 {report.speedup_ratio:.2f}x)"
         )
         print(f"   - 并发压测期间事件循环心跳次数: {report.heartbeat_ticks}")
-        assert report.speedup_ratio >= 2.0, f"并发加速比未达标: {report.speedup_ratio:.2f}x"
-        assert report.heartbeat_ticks >= 3, (
-            f"并发压测期间事件循环被阻塞，心跳次数仅 {report.heartbeat_ticks}！"
-        )
+        assert (
+            report.speedup_ratio >= 2.0
+        ), f"并发加速比未达标: {report.speedup_ratio:.2f}x"
+        assert (
+            report.heartbeat_ticks >= 3
+        ), f"并发压测期间事件循环被阻塞，心跳次数仅 {report.heartbeat_ticks}！"
 
         print("\n📡 【附加观察：AsyncOpenAI 并发请求探针】")
         await probe_async_openai_concurrent()
