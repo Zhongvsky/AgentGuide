@@ -85,13 +85,9 @@ class StreamClientMetrics(BaseModel):
     assembled_tokens: str
 
 
-AsyncRagStepFn = Callable[[str], AsyncIterator[Dict[str, Any]]] | Callable[
-    [str], Any
-]
+AsyncRagStepFn = Callable[[str], AsyncIterator[Dict[str, Any]]] | Callable[[str], Any]
 AsyncToolStepFn = Callable[[str, bool], Any]
-AsyncTokenStreamFn = Callable[
-    [Dict[str, Any], Dict[str, Any]], AsyncIterator[str]
-]
+AsyncTokenStreamFn = Callable[[Dict[str, Any], Dict[str, Any]], AsyncIterator[str]]
 
 
 async def mock_rag_step(query: str) -> Dict[str, Any]:
@@ -177,7 +173,9 @@ async def probe_async_openai_stream() -> None:
 
         stream = await client.chat.completions.create(
             model=cfg["model"],
-            messages=[{"role": "user", "content": "用两句话概括 ISP 边缘 Halo 的常见成因。"}],
+            messages=[
+                {"role": "user", "content": "用两句话概括 ISP 边缘 Halo 的常见成因。"}
+            ],
             max_tokens=512,
             temperature=0.0,
             stream=True,
@@ -232,9 +230,34 @@ def format_sse_event(
     3. 每帧必须以双换行 `\\n\\n` 严格结尾。
     """
     # TODO 1A: 实现标准 SSE 事件帧格式化
-    raise NotImplementedError(
-        "【关卡 1A 待实现】：请实现 format_sse_event！完成后删除本行。"
-    )
+
+    sse_event = ""
+
+    if (event and "\n" in event) or (event_id and "\n" in event_id):
+        raise ValueError
+
+    if event_id:
+        sse_event += f"id: {event_id}\n"
+    if event:
+        sse_event += f"event: {event}\n"
+
+    if isinstance(data, str):
+        pass
+    elif isinstance(data, BaseModel):
+        data = data.model_dump_json()
+    elif isinstance(data, (dict, list)):
+        data = json.dumps(data, ensure_ascii=False)
+
+    if data is None or data == "":
+        sse_event += f"data: \n"
+    else:
+        data = data.replace("\r\n", "\n")
+        datalines = data.split("\n")
+        for line in datalines:
+            sse_event += f"data: {line}\n"
+    sse_event += "\n"
+
+    return sse_event
 
 
 async def parse_sse_stream(
@@ -251,11 +274,32 @@ async def parse_sse_stream(
     5. 遵循 SSE 规范：解析字段值时，仅剥离冒号后紧邻的**最多一个**空格（例如 `data:  hi` -> `" hi"`）。
     """
     # TODO 1B: 实现支持碎字节重组的 SSE 异步增量解析器
-    raise NotImplementedError(
-        "【关卡 1B 待实现】：请实现 parse_sse_stream！完成后删除本行。"
-    )
-    if False:  # 保留生成器类型提示占位，删除 NotImplementedError 后可移除
-        yield SSEEvent(data="")
+
+    frame = b""
+    frozen = ""
+    async for chunk in byte_chunks:
+        for c in chunk:
+            frame += bytes([c])
+            if frame.endswith(b"\n\n") or frame.endswith(b"\r\n\r\n"):
+                frozen = frame.decode().replace("\r\n", "\n")
+                frame = b""
+                if frozen.startswith(":"):
+                    continue
+                else:
+                    sse_event = SSEEvent(event=None, data="", id=None)
+                    datalines = frozen.split("\n")
+                    data = []
+                    for line in datalines:
+                        if line.startswith("id:"):
+                            sse_event.id = line.split(":", 1)[1].removeprefix(" ")
+                        elif line.startswith("event:"):
+                            sse_event.event = line.split(":", 1)[1].removeprefix(" ")
+                        elif line.startswith("data:"):
+                            data.append(line.split(":", 1)[1].removeprefix(" "))
+
+                    if data:
+                        sse_event.data = ("\n").join(data)
+                        yield sse_event
 
 
 # ==========================================
@@ -285,11 +329,87 @@ async def stream_agent_diagnosis_events(
     5. 若流程中任何未预期阶段发生异常（非工具注入已处理外），同样需产出 `event="error"` 后结束，不得让流静默中断。
     """
     # TODO 2: 实现 Agent 诊断异步事件流生成器
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 stream_agent_diagnosis_events！完成后删除本行。"
+
+    yield SSEEvent(
+        id="1",
+        event="stage_start",
+        data=json.dumps(
+            {"image_id": req.image_id, "stage": "diagnosis"}, ensure_ascii=False
+        ),
     )
-    if False:
-        yield SSEEvent(data="")
+
+    try:
+        rag_out = await rag_fn(req.query)
+        yield SSEEvent(
+            id="2",
+            event="rag_done",
+            data=json.dumps(rag_out, ensure_ascii=False),
+        )
+    except Exception as e:
+        yield SSEEvent(
+            id="2",
+            event="error",
+            data=json.dumps(
+                {"stage": "rag", "message": str(e)},
+                ensure_ascii=False,
+            ),
+        )
+        return
+
+    try:
+        tool_out = await tool_fn(req.tool_name, req.inject_tool_error)
+        yield SSEEvent(
+            id="3",
+            event="tool_done",
+            data=json.dumps(tool_out, ensure_ascii=False),
+        )
+    except Exception as e:
+        yield SSEEvent(
+            id="3",
+            event="error",
+            data=json.dumps(
+                {"stage": "tool", "message": str(e)},
+                ensure_ascii=False,
+            ),
+        )
+        return
+
+    id = 4
+    summary = ""
+    try:
+        async for tok in token_stream_fn(rag_out, tool_out):
+            summary += tok
+            yield SSEEvent(
+                id=str(id),
+                event="token",
+                data=json.dumps(
+                    {"delta": tok},
+                    ensure_ascii=False,
+                ),
+            )
+            id += 1
+        yield SSEEvent(
+            id=str(id),
+            event="final",
+            data=json.dumps(
+                {
+                    "image_id": req.image_id,
+                    "summary": summary,
+                    "status": "completed",
+                },
+                ensure_ascii=False,
+            ),
+        )
+    except Exception as e:
+        yield SSEEvent(
+            id=str(id),
+            event="error",
+            data=json.dumps(
+                {"stage": "token", "message": str(e)},
+                ensure_ascii=False,
+            ),
+        )
+        return
 
 
 # ==========================================
@@ -313,9 +433,26 @@ def create_sse_isp_app(
     3. 内部将 `stream_agent_diagnosis_events` 产出的每个 `SSEEvent` 通过 `format_sse_event` 编码后逐帧异步 `yield` 输出。
     """
     # TODO 3A: 构建 FastAPI SSE 流式路由与防缓冲响应头
-    raise NotImplementedError(
-        "【关卡 3A 待实现】：请实现 create_sse_isp_app！完成后删除本行。"
-    )
+
+    app = FastAPI()
+
+    @app.post("/diagnose/stream")
+    async def post(req: StreamDiagnoseRequest):
+        async def event_generator():
+            async for sse_event in stream_agent_diagnosis_events(
+                req, rag_fn, tool_fn, token_stream_fn
+            ):
+                yield format_sse_event(
+                    event_id=sse_event.id, event=sse_event.event, data=sse_event.data
+                )
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    return app
 
 
 async def consume_sse_diagnosis_client(
@@ -337,9 +474,34 @@ async def consume_sse_diagnosis_client(
     4. 组装返回 `StreamClientMetrics`。
     """
     # TODO 3B: 实现 httpx 流式消费与 TTFE / 总耗时指标采集
-    raise NotImplementedError(
-        "【关卡 3B 待实现】：请实现 consume_sse_diagnosis_client！完成后删除本行。"
-    )
+    async with httpx.AsyncClient(base_url=base_url) as client:
+        t0 = time.perf_counter()
+        async with client.stream(
+            "POST", "/diagnose/stream", json=req.model_dump()
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"HTTP 请求失败: status={response.status_code}")
+            else:
+                ctype = response.headers.get("content-type", "")
+                ccontrol = response.headers.get("cache-control", "")
+                res = StreamClientMetrics(
+                    status_code=200,
+                    content_type=ctype,
+                    cache_control=ccontrol,
+                    ttfe_ms=0,
+                    total_ms=0,
+                    events=[],
+                    assembled_tokens="",
+                )
+                async for sse_ev in parse_sse_stream(response.aiter_bytes()):
+                    if not res.events:
+                        res.ttfe_ms = (time.perf_counter() - t0) * 1000
+                    res.events.append(sse_ev)
+                    if sse_ev.event == "token":
+                        res.assembled_tokens += json.loads(sse_ev.data)["delta"]
+
+                res.total_ms = (time.perf_counter() - t0) * 1000
+                return res
 
 
 # ==========================================
@@ -361,7 +523,9 @@ async def main() -> None:
     )
     frame_2 = format_sse_event("line1\n  line2", event="note", event_id="2")
     heartbeat = ": keepalive\n\n"
-    assert frame_1.endswith("\n\n") and frame_2.endswith("\n\n"), "SSE 帧必须以 \\n\\n 结尾！"
+    assert frame_1.endswith("\n\n") and frame_2.endswith(
+        "\n\n"
+    ), "SSE 帧必须以 \\n\\n 结尾！"
     assert "data: line1\ndata:   line2" in frame_2, "多行文本每行都必须带 data: 前缀！"
 
     parsed: List[SSEEvent] = []
@@ -370,13 +534,15 @@ async def main() -> None:
     ):
         parsed.append(ev)
 
-    print(f"   - 碎字节流还原事件数: {len(parsed)} | 事件序列: {[e.event for e in parsed]}")
+    print(
+        f"   - 碎字节流还原事件数: {len(parsed)} | 事件序列: {[e.event for e in parsed]}"
+    )
     assert len(parsed) == 2, f"应还原 2 条事件（跳过心跳注释），实际 {len(parsed)} 条！"
     assert parsed[0].id == "1" and parsed[0].event == "rag_done"
     assert json.loads(parsed[0].data)["stage"] == "rag"
-    assert parsed[1].event == "note" and parsed[1].data == "line1\n  line2", (
-        f"多行/空格剥离异常: {parsed[1].data!r}"
-    )
+    assert (
+        parsed[1].event == "note" and parsed[1].data == "line1\n  line2"
+    ), f"多行/空格剥离异常: {parsed[1].data!r}"
     print("✅ 关卡 1 通过！")
 
     # ------------------------------------------
@@ -398,7 +564,9 @@ async def main() -> None:
     assert ev_names.count("token") >= 4, "应逐块推送 token 增量事件！"
     assert ev_names[-1] == "final", "正常流末事件必须为 final！"
     final_payload = json.loads(ok_events[-1].data)
-    assert final_payload.get("status") == "completed" and "guide_radius" in final_payload.get("summary", "")
+    assert final_payload.get(
+        "status"
+    ) == "completed" and "guide_radius" in final_payload.get("summary", "")
 
     err_req = StreamDiagnoseRequest(
         image_id="img_err", query="SA8155 FGF Halo", inject_tool_error=True
@@ -410,9 +578,9 @@ async def main() -> None:
         err_events.append(ev)
     err_names = [e.event for e in err_events]
     print(f"   - 故障流事件序列: {err_names}")
-    assert err_names[-1] == "error" and "token" not in err_names, (
-        "工具失败时应发出 error 事件并优雅终止，不得继续生成 token！"
-    )
+    assert (
+        err_names[-1] == "error" and "token" not in err_names
+    ), "工具失败时应发出 error 事件并优雅终止，不得继续生成 token！"
     print("✅ 关卡 2 通过！")
 
     # ------------------------------------------
@@ -431,9 +599,9 @@ async def main() -> None:
     assert metrics.status_code == 200
     assert "text/event-stream" in metrics.content_type
     assert "no-cache" in metrics.cache_control
-    assert metrics.ttfe_ms < metrics.total_ms * 0.5, (
-        f"疑似攒批假流式！TTFE ({metrics.ttfe_ms:.1f}ms) 未显著早于总耗时 ({metrics.total_ms:.1f}ms)"
-    )
+    assert (
+        metrics.ttfe_ms < metrics.total_ms * 0.5
+    ), f"疑似攒批假流式！TTFE ({metrics.ttfe_ms:.1f}ms) 未显著早于总耗时 ({metrics.total_ms:.1f}ms)"
     assert "guide_radius" in metrics.assembled_tokens
     print("✅ 关卡 3 通过！")
 
@@ -441,7 +609,9 @@ async def main() -> None:
     await probe_async_openai_stream()
 
     print("\n" + "=" * 80)
-    print("🎉 [PASSED]: Day 27 关卡全通！FastAPI SSE 流式输出与 Agent 实时步骤推送验证完成！")
+    print(
+        "🎉 [PASSED]: Day 27 关卡全通！FastAPI SSE 流式输出与 Agent 实时步骤推送验证完成！"
+    )
     print("=" * 80)
 
 

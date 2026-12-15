@@ -99,7 +99,7 @@
 **本阶段手撕清单**
 - [ ] 完成链路 Profiling 耗时拆解（LLM RTT vs 检索 vs 本地解析）
 - [ ] 验证 Prompt Caching 前缀命中，并接入 Redis 缓存高频 RAG/工具结果
-- [ ] 改造 FastAPI 异步并发与 SSE 步骤流式推送
+- [x] 改造 FastAPI 异步并发与 SSE 步骤流式推送
 - [ ] 接入 Langfuse Cloud Trace + Prometheus `/metrics` + `structlog` JSON 日志
 - [ ] Docker Compose 一键拉起全栈并用 Locust 记录基准 QPS/P99
 
