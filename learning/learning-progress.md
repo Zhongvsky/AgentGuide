@@ -11,15 +11,15 @@
 
 ## 当前状态
 
-- **next_day**: 29（下一个待下发的学习日）
-- **next_day 锁定**: 否（Day 27 已通关，Day 28 已预下发待打卡）
-- **已下发学习日数**: 28
-- **已完成学习日数**: 27（Day 1–27 全通，第 4–5 周第 4 天顺利通关！Day 28 已预下发待打卡）
+- **next_day**: 30（下一个待下发的学习日）
+- **next_day 锁定**: 否（Day 28 已通关，Day 29 已预下发待打卡）
+- **已下发学习日数**: 29
+- **已完成学习日数**: 28（Day 1–28 全通，第 4–5 周第 5 天顺利通关！Day 29 已预下发待打卡）
 - **连续未完成**: 0
 - **待下发草稿**: 无
 - **路线图**: learning/learning-roadmap.md
 - **任务卡目录**: learning/learning-cards/
-- **当前阶段**: 第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 24–31，已完成 Day 27）
+- **当前阶段**: 第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 24–31，已完成 Day 28）
 
 ## 打卡记录
 
@@ -53,7 +53,8 @@
 | 25 | 2026-12-08 周二 | 分层缓存优化（API Prompt Caching + Redis） | ①Prompt 前缀稳定构造与 SHA-256 校验 ②`redis.asyncio` 确定性 Key 与异步缓存 ③冷/热流量 A/B 量化对比 | 已完成 | 手撕静态前缀消息+深拷贝排序工具 Schema、`namespace:sha256` 键序无关 Key 与 `AsyncRedisCache`（`FakeRedis` 兼容降级+损坏 JSON 自愈+假值隔离），以及冷/热流量 A/B 对比；排查并攻克 `tools` 浅拷贝、B 组变量串位、`strip("")` 空参数、损坏 JSON 重复计账、协程漏 `await` 及 `hits0` 增量口径六大工程细节；实测缓存命中率 `75.0%`（`18/24`）、平均耗时 `77.61 ms -> 19.55 ms`（`3.97x` 加速），并在真实本地兼容端点探针捕获到 `cached_tokens=2048` / `2368`（KV Cache 命中率最高 96.5%），全绿灯通关 |
 | 26 | 2026-12-14 周一 | FastAPI 异步化（AsyncOpenAI / httpx + 并发工具） | ①异步并发工具调度与隔离降级 ②`httpx.AsyncClient` 与非阻塞算子卸载 ③FastAPI `/diagnose` 并发编排与事件循环心跳验收 | 已完成 | 手撕单任务超时/异常隔离并发工具调度、`httpx.AsyncClient` 并发批量检索与 `asyncio.to_thread` CPU 算子卸载、以及 FastAPI `POST /diagnose` 三路并发编排与心跳压测；排查并修复工具签名解包、`TimeoutError` 空串、`BaseException` 与 `resp.status_code` 短路顺序、`async with` 上下文、`response_class` vs `response_model` 及 `[coro] * n` 协程复用陷阱；实测 5 路工具并发 `191.6 ms`、3 路 RAG `62.8 ms`、CPU 算子卸载心跳 `7` 次，4 并发压测串行 `353.83 ms -> 30.75 ms`（`11.51x` 加速，心跳 `14` 次），`AsyncOpenAI` 并发双请求 `3131.6 ms`，全绿灯通关！ |
 | 27 | 2026-12-15 周二 | SSE 流式输出（StreamingResponse + Agent 步骤推送） | ①SSE 帧编解码与粘包/心跳解析 ②Agent 步骤与 Token 异步事件生成器 ③FastAPI `StreamingResponse` 与流式 TTFE 验收 | 已完成 | 手撕 SSE 帧编解码与跨分片字节缓冲重组、分阶段异常隔离事件流生成器、以及 FastAPI `StreamingResponse`（`text/event-stream` + `no-cache`/`X-Accel-Buffering: no`）路由与真流式 TTFE 客户端；攻克 `continue` 跳过缓冲清空、`bytes([c])` 语义、异步生成器 `yield`/`return` 作用域、`response_model=StreamingResponse` 误用及 `SSEEvent` 拆包五类坑点；本地真实 `uvicorn` 实测 `TTFE: 4.0 ms` vs `总耗时: 336.7 ms`（84x 提前首响应），`AsyncOpenAI` 真实流探针 `TTFT: 8573.0 ms` / `总耗时: 8840.0 ms`，三关全绿灯通关！ |
-| 28 | 待定 | Batching 与推理原理（Embedding/Rerank 批处理 + KV Cache / PagedAttention） | ①Token 预算切批与长度分桶批编码 ②Cross-Encoder 批重排与异步微批队列 ③KV Cache 显存、PagedAttention 块分配与 TTFT/TPOT | 待打卡 | — |
+| 28 | 2026-12-16 周三 | Batching 与推理原理（Embedding/Rerank 批处理 + KV Cache / PagedAttention） | ①Token 预算切批与长度分桶批编码 ②Cross-Encoder 批重排与异步微批队列 ③KV Cache 显存、PagedAttention 块分配与 TTFT/TPOT | 已完成 | 手撕双约束分桶切批（Padding `2565 -> 1373` 降幅 `46.5%`，还原余弦 `1.000000`）、Cross-Encoder 批重排（真值 `0.9997` 置顶）与 `AsyncMicroBatchQueue`（10 并发聚为 `3` 批，均批 `3.33` 条）、以及 KV Cache（GQA 省 `75.0%`）/ Paged+Prefix（省 `93.9%`）/ TTFT `280.0 ms`·TPOT `45.0 ms`·ITL P95 `97.5 ms` 量化计算；排查并修复 `len(texts)` 误乘、`max_token` 未归零、重复文本键覆盖、重排漏排序、`Future` 长度与生命期隔离及 `gen_lens[i] < 0` 笔误，全绿灯通关！ |
+| 29 | 待定 | 可观测性（Langfuse + Prometheus） | ①Token 成本精算与 Langfuse 嵌套追踪 ②OTel Span 树结构与用量账本审计 ③FastAPI Prometheus `/metrics` 暴露与解析 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 

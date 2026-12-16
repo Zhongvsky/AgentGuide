@@ -191,9 +191,50 @@ def split_into_batches_by_token_budget(
        - `padded_tokens`: 若本批对齐填充至批内最长长度所需的等效总槽位数，即 `max(批内各条 Token 数) * len(批内条数)`。
     """
     # TODO 1A: 实现双约束动态微批切分
-    raise NotImplementedError(
-        "【关卡 1A 待实现】：请实现 split_into_batches_by_token_budget！完成后删除本行。"
-    )
+    if max_batch_size <= 0 or max_total_tokens <= 0:
+        raise ValueError()
+
+    if not texts:
+        return []
+
+    res = []
+    micro_batch = MicroBatch(indices=[], texts=[], est_tokens=0, padded_tokens=0)
+    max_token = 0
+
+    idx = 0
+    while idx < len(texts):
+        text = texts[idx]
+        t = token_estimator(text)
+
+        if micro_batch.est_tokens == 0 and t > max_total_tokens:  # 极端边界保护
+            max_token = t if t > max_token else max_token
+            micro_batch.indices.append(idx)
+            micro_batch.texts.append(text)
+            micro_batch.est_tokens += t
+            micro_batch.padded_tokens = max_token * len(micro_batch.texts)
+            idx += 1
+        elif (
+            len(micro_batch.texts) + 1 <= max_batch_size
+            and micro_batch.est_tokens + t <= max_total_tokens
+        ):
+            max_token = t if t > max_token else max_token
+            micro_batch.indices.append(idx)
+            micro_batch.texts.append(text)
+            micro_batch.est_tokens += t
+            micro_batch.padded_tokens = max_token * len(micro_batch.texts)
+            idx += 1
+
+        else:
+            res.append(micro_batch.model_copy())
+            micro_batch = MicroBatch(
+                indices=[], texts=[], est_tokens=0, padded_tokens=0
+            )
+            max_token = 0
+
+    if micro_batch.texts:
+        res.append(micro_batch.model_copy())
+
+    return res
 
 
 def batch_encode_with_bucketing(
@@ -221,8 +262,57 @@ def batch_encode_with_bucketing(
        （若分母为 0 则为 `0.0`）。
     """
     # TODO 1B: 实现长度分桶批编码与顺序还原
-    raise NotImplementedError(
-        "【关卡 1B 待实现】：请实现 batch_encode_with_bucketing！完成后删除本行。"
+    if max_batch_size <= 0 or max_total_tokens <= 0:
+        raise ValueError()
+
+    if not texts:
+        return BucketingEncodeStats(
+            embeddings=[],
+            batch_count=0,
+            naive_padded_tokens=0,
+            bucketed_padded_tokens=0,
+            padding_reduction_pct=0,
+        )
+
+    naive_batches = split_into_batches_by_token_budget(
+        texts, max_batch_size, max_total_tokens, token_estimator
+    )
+    naive_padded_tokens = sum(x.padded_tokens for x in naive_batches)
+
+    text_idx_tuple_list = []
+    for idx, text in enumerate(texts):
+        text_idx_tuple_list.append((idx, text))
+
+    sorted_text_idx_tuple_list = sorted(
+        text_idx_tuple_list, key=lambda x: token_estimator(x[1])
+    )
+
+    texts_sorted = [text for _, text in sorted_text_idx_tuple_list]
+
+    bucketed_batches = split_into_batches_by_token_budget(
+        texts_sorted, max_batch_size, max_total_tokens, token_estimator
+    )
+    bucketed_padded_tokens = sum(x.padded_tokens for x in bucketed_batches)
+
+    embeddings: List[List[float]] = [[] for _ in range(len(texts))]
+
+    for bucketed_batch in bucketed_batches:
+        embds = encode_fn(bucketed_batch.texts)
+        for _idx, _embd in zip(bucketed_batch.indices, embds):
+            _idx_ori = sorted_text_idx_tuple_list[_idx][0]
+            embeddings[_idx_ori] = _embd
+
+    padding_reduction_pct = (
+        (naive_padded_tokens - bucketed_padded_tokens) / naive_padded_tokens * 100.0
+        if naive_padded_tokens > 0
+        else 0.0
+    )
+    return BucketingEncodeStats(
+        embeddings=embeddings,
+        batch_count=len(bucketed_batches),
+        naive_padded_tokens=naive_padded_tokens,
+        bucketed_padded_tokens=bucketed_padded_tokens,
+        padding_reduction_pct=padding_reduction_pct,
     )
 
 
@@ -249,9 +339,37 @@ def batch_rerank_pairs(
       按 `score` **从高到低**排序返回。
     """
     # TODO 2A: 实现 Cross-Encoder 分批重排
-    raise NotImplementedError(
-        "【关卡 2A 待实现】：请实现 batch_rerank_pairs！完成后删除本行。"
-    )
+    if batch_size <= 0:
+        raise ValueError()
+
+    if not docs:
+        return []
+
+    res = []
+    scores = []
+
+    pairs = []
+    for doc in docs:
+        pairs.append((query, doc))
+        if len(pairs) == batch_size:
+            scores_p = score_fn(pairs)
+            if len(scores_p) != len(pairs):
+                raise ValueError()
+            scores += scores_p
+            pairs = []
+
+    if pairs:
+        scores_p = score_fn(pairs)
+        if len(scores_p) != len(pairs):
+            raise ValueError()
+        scores += scores_p
+        pairs = []
+
+    for doc_idx, (doc_text, score) in enumerate(zip(docs, scores)):
+        res.append(RerankResult(doc_idx=doc_idx, doc_text=doc_text, score=score))
+
+    res = sorted(res, key=lambda x: x.score, reverse=True)
+    return res
 
 
 class AsyncMicroBatchQueue:
@@ -280,18 +398,77 @@ class AsyncMicroBatchQueue:
         max_wait_ms: float = 20.0,
     ) -> None:
         # TODO 2B: 初始化异步微批队列状态
-        raise NotImplementedError(
-            "【关卡 2B 待实现】：请实现 AsyncMicroBatchQueue！完成后删除本行。"
-        )
+        if max_batch_size <= 0 or max_wait_ms <= 0:
+            raise ValueError()
+
+        self.batch_encode_fn = batch_encode_fn
+        self.max_batch_size = max_batch_size
+        self.max_wait_ms = max_wait_ms
+
+        self.batch_calls: int = 0
+        self.total_items: int = 0
+
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._task: Optional[asyncio.Task] = None
+
+        self.started = False
 
     async def start(self) -> None:
-        raise NotImplementedError("【关卡 2B 待实现】：请实现 start()！")
+        if not self.started:
+            self._task = asyncio.create_task(self._worker())
+            self.started = True
 
     async def stop(self) -> None:
-        raise NotImplementedError("【关卡 2B 待实现】：请实现 stop()！")
+        if self.started:
+            self.started = False
+            await self._queue.put(None)  # 3. 往队列里塞一个“下班哨兵”
+            if self._task:
+                await self._task  # 等后台任务彻底退出
+                self._task = None
 
     async def submit(self, text: str) -> List[float]:
-        raise NotImplementedError("【关卡 2B 待实现】：请实现 submit()！")
+        if not self.started:
+            raise RuntimeError()
+        fut = asyncio.get_running_loop().create_future()  # 2. 领一张空“回执单”
+        await self._queue.put((text, fut))
+        return await fut  # 挂起等待 Worker 给这张回执单填结果
+
+    async def _worker(self) -> None:
+        while True:
+            first = await self._queue.get()  # 没请求时在这挂起，不占 CPU
+            if first is None:
+                break
+            batch = [first]
+            deadline = time.perf_counter() + self.max_wait_ms / 1000.0
+            while len(batch) < self.max_batch_size:
+                rem = deadline - time.perf_counter()
+                if rem <= 0:
+                    break
+                try:
+                    # 4. 在剩余时间预算内继续等下一条，超时则立刻发车
+                    nxt = await asyncio.wait_for(self._queue.get(), timeout=rem)
+                    if nxt is None:
+                        await self._queue.put(None)  # 先把本批算完，下轮再退出
+                        break
+                    batch.append(nxt)
+                except asyncio.TimeoutError:
+                    break
+
+            batch_texts = [text for text, _ in batch]
+            batch_futs = [fut for _, fut in batch]
+
+            try:
+                batch_vecs = await self.batch_encode_fn(batch_texts)
+                self.batch_calls += 1
+                self.total_items += len(batch)
+                if len(batch_vecs) != len(batch_futs):
+                    raise ValueError()
+                for vec, fut in zip(batch_vecs, batch_futs):
+                    fut.set_result(vec)
+            except Exception as e:
+                for _, fut in batch:
+                    if not fut.done():
+                        fut.set_exception(e)
 
 
 # ==========================================
@@ -319,8 +496,20 @@ def estimate_kv_cache_bytes(
     - `total_mb = total_bytes / (1024 * 1024)`。
     """
     # TODO 3A: 实现 KV Cache 显存估算
-    raise NotImplementedError(
-        "【关卡 3A 待实现】：请实现 estimate_kv_cache_bytes！完成后删除本行。"
+    if (
+        num_layers <= 0
+        or num_kv_heads <= 0
+        or head_dim <= 0
+        or seq_len <= 0
+        or batch_size <= 0
+        or dtype_bytes <= 0
+    ):
+        raise ValueError()
+    per_token_bytes = 2 * num_layers * num_kv_heads * head_dim * dtype_bytes
+    total_bytes = per_token_bytes * seq_len * batch_size
+    total_mb = total_bytes / (1024 * 1024)
+    return KVCacheEstimate(
+        total_bytes=total_bytes, total_mb=total_mb, per_token_bytes=per_token_bytes
     )
 
 
@@ -354,8 +543,52 @@ def simulate_paged_kv_allocation(
        - `memory_saving_pct = (naive_allocated_tokens - paged_allocated_tokens) / naive_allocated_tokens * 100.0`。
     """
     # TODO 3B: 实现 PagedAttention + Prefix Caching 块分配模拟
-    raise NotImplementedError(
-        "【关卡 3B 待实现】：请实现 simulate_paged_kv_allocation！完成后删除本行。"
+    if (
+        len(prompt_lens) != len(gen_lens)
+        or block_size <= 0
+        or max_model_len <= 0
+        or shared_prefix_len < 0
+        or (prompt_lens and shared_prefix_len > np.min(prompt_lens))
+    ):
+        raise ValueError()
+
+    if not prompt_lens:
+        return PagedKVReport(
+            naive_allocated_tokens=0,
+            paged_physical_blocks=0,
+            paged_allocated_tokens=0,
+            shared_prefix_blocks=0,
+            memory_saving_pct=0,
+        )
+
+    naive_allocated_tokens = len(prompt_lens) * max_model_len
+
+    shared_prefix_blocks = shared_prefix_len // block_size
+    shared_tokens = shared_prefix_blocks * block_size
+    paged_physical_blocks = shared_prefix_blocks
+    for i in range(len(prompt_lens)):
+        if (
+            prompt_lens[i] < 0
+            or gen_lens[i] < 0
+            or prompt_lens[i] + gen_lens[i] > max_model_len
+        ):
+            raise ValueError()
+        seq_i = prompt_lens[i] + gen_lens[i]
+        private_tokens_i = seq_i - shared_tokens
+        private_blocks_i = math.ceil(private_tokens_i / block_size)
+        paged_physical_blocks += private_blocks_i
+    paged_allocated_tokens = paged_physical_blocks * block_size
+    memory_saving_pct = (
+        (naive_allocated_tokens - paged_allocated_tokens)
+        / naive_allocated_tokens
+        * 100.0
+    )
+    return PagedKVReport(
+        naive_allocated_tokens=naive_allocated_tokens,
+        paged_physical_blocks=paged_physical_blocks,
+        paged_allocated_tokens=paged_allocated_tokens,
+        shared_prefix_blocks=shared_prefix_blocks,
+        memory_saving_pct=memory_saving_pct,
     )
 
 
@@ -379,8 +612,34 @@ def compute_llm_latency_metrics(
     5. `throughput_tps = output_tokens / (total_ms / 1000.0)`（若 `total_ms <= 0` 则为 `0.0`）。
     """
     # TODO 3C: 实现 LLM 流式推理时延与吞吐指标统计
-    raise NotImplementedError(
-        "【关卡 3C 待实现】：请实现 compute_llm_latency_metrics！完成后删除本行。"
+    if not token_timestamps_s or any(t < request_start_s for t in token_timestamps_s):
+        raise ValueError()
+    for i in range(1, len(token_timestamps_s)):
+        if token_timestamps_s[i] < token_timestamps_s[i - 1]:
+            raise ValueError()
+
+    ttft_ms = (token_timestamps_s[0] - request_start_s) * 1000.0
+    total_ms = (token_timestamps_s[-1] - request_start_s) * 1000.0
+    itls_ms = [
+        (token_timestamps_s[i] - token_timestamps_s[i - 1]) * 1000.0
+        for i in range(1, len(token_timestamps_s))
+    ]
+    if len(token_timestamps_s) > 1:
+        tpot_ms = itl_mean_ms = float(np.mean(itls_ms))
+        itl_p95_ms = float(np.percentile(itls_ms, 95))
+    else:
+        tpot_ms = itl_mean_ms = itl_p95_ms = 0.0
+    output_tokens = len(token_timestamps_s)
+    throughput_tps = output_tokens / (total_ms / 1000.0) if total_ms > 0 else 0.0
+
+    return LatencyMetrics(
+        ttft_ms=ttft_ms,
+        tpot_ms=tpot_ms,
+        itl_mean_ms=itl_mean_ms,
+        itl_p95_ms=itl_p95_ms,
+        total_ms=total_ms,
+        output_tokens=output_tokens,
+        throughput_tps=throughput_tps,
     )
 
 
@@ -400,7 +659,9 @@ async def main() -> None:
     print(f"   - 模型加载完成（耗时 {(time.perf_counter() - t_load):.2f}s）")
 
     def real_encode(batch_texts: List[str]) -> List[List[float]]:
-        arr = embedder.encode(batch_texts, normalize_embeddings=True, show_progress_bar=False)
+        arr = embedder.encode(
+            batch_texts, normalize_embeddings=True, show_progress_bar=False
+        )
         return arr.tolist()
 
     # ------------------------------------------
@@ -412,7 +673,9 @@ async def main() -> None:
     )
     assert len(batches) > 1
     assert sum(len(b.indices) for b in batches) == len(MIXED_ISP_TEXTS)
-    assert [idx for b in batches for idx in b.indices] == list(range(len(MIXED_ISP_TEXTS)))
+    assert [idx for b in batches for idx in b.indices] == list(
+        range(len(MIXED_ISP_TEXTS))
+    )
 
     stats = batch_encode_with_bucketing(
         MIXED_ISP_TEXTS,
@@ -425,9 +688,9 @@ async def main() -> None:
         f"分桶后 Padding: {stats.bucketed_padded_tokens} | 浪费降幅: {stats.padding_reduction_pct:.1f}%"
     )
     assert len(stats.embeddings) == len(MIXED_ISP_TEXTS)
-    assert stats.padding_reduction_pct > 15.0, (
-        f"分桶后 Padding 降幅过小 ({stats.padding_reduction_pct:.1f}%)，请检查是否按长度排序后再切批！"
-    )
+    assert (
+        stats.padding_reduction_pct > 15.0
+    ), f"分桶后 Padding 降幅过小 ({stats.padding_reduction_pct:.1f}%)，请检查是否按长度排序后再切批！"
 
     # 验证数值与顺序严格等价
     t_single = time.perf_counter()
@@ -494,10 +757,10 @@ async def main() -> None:
         f"(平均每批 {queue.total_items / max(1, queue.batch_calls):.2f} 条)"
     )
     assert queue.total_items == 10
-    assert 1 <= queue.batch_calls <= 4, f"10 并发未成功聚合微批！batch_calls={queue.batch_calls}"
-    q_min_cos = min(
-        cosine_sim(a, b) for a, b in zip(concurrent_vecs, single_vecs[:10])
-    )
+    assert (
+        1 <= queue.batch_calls <= 4
+    ), f"10 并发未成功聚合微批！batch_calls={queue.batch_calls}"
+    q_min_cos = min(cosine_sim(a, b) for a, b in zip(concurrent_vecs, single_vecs[:10]))
     assert q_min_cos > 0.9999, f"异步微批结果分发错位！min_cos={q_min_cos}"
     print("✅ 关卡 2 通过！")
 
@@ -508,10 +771,20 @@ async def main() -> None:
     print("🔍 【测试 3：关卡 3 KV Cache 显存账本、PagedAttention 与 TTFT/TPOT】")
     # 对照 Llama-3-8B (GQA: 32层, 8个KV头, head_dim=128) vs MHA (32个KV头)
     gqa_kv = estimate_kv_cache_bytes(
-        num_layers=32, num_kv_heads=8, head_dim=128, seq_len=8192, batch_size=16, dtype_bytes=2
+        num_layers=32,
+        num_kv_heads=8,
+        head_dim=128,
+        seq_len=8192,
+        batch_size=16,
+        dtype_bytes=2,
     )
     mha_kv = estimate_kv_cache_bytes(
-        num_layers=32, num_kv_heads=32, head_dim=128, seq_len=8192, batch_size=16, dtype_bytes=2
+        num_layers=32,
+        num_kv_heads=32,
+        head_dim=128,
+        seq_len=8192,
+        batch_size=16,
+        dtype_bytes=2,
     )
     print(
         f"   - [seq=8192, B=16, FP16] MHA KV Cache: {mha_kv.total_mb / 1024:.2f} GB | "
@@ -550,7 +823,9 @@ async def main() -> None:
     print("✅ 关卡 3 通过！")
 
     print("\n" + "=" * 80)
-    print("🎉 [PASSED]: Day 28 关卡全通！Batching 批处理与大模型推理底层原理量化验证完成！")
+    print(
+        "🎉 [PASSED]: Day 28 关卡全通！Batching 批处理与大模型推理底层原理量化验证完成！"
+    )
     print("=" * 80)
 
 

@@ -97,3 +97,4 @@ nav:
       - Day 26 - FastAPI 异步化（AsyncOpenAI / httpx）: learning-cards/Day-26-FastAPI异步化.md
       - Day 27 - SSE 流式输出（StreamingResponse）: learning-cards/Day-27-SSE流式输出.md
       - Day 28 - Batching 与推理原理: learning-cards/Day-28-Batching与推理原理.md
+      - Day 29 - 可观测性（Langfuse + Prometheus）: learning-cards/Day-29-可观测性-Langfuse与Prometheus.md
