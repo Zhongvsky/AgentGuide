@@ -466,7 +466,7 @@ async def main() -> None:
     # ------------------------------------------
     pk = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
     sk = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
-    if pk.startswith("pk-lf-") and sk.startswith("sk-lf-") and "local" not in pk:
+    if pk and sk.startswith("sk-lf-") and "local" not in pk and "<" not in pk:
         print("\n☁️ 检测到 Langfuse Cloud 凭证，正在推送一条真实云端 Trace...")
         cloud_lf = Langfuse()
         if cloud_lf.auth_check():
