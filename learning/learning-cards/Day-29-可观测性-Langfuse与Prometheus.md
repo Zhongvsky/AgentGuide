@@ -1,6 +1,6 @@
 # Day 29 · 可观测性（Langfuse Cloud 全链路追踪 + Prometheus `/metrics`）
 
-> 第 29 / 64 个学习日（第 4–5 周 · 第 6 / 8 天）｜第 4–5 周 · 工程性能、流式交互、可观测与部署  
+> 第 29 / 62 个学习日（第 4–5 周 · 第 6 / 8 天）｜第 4–5 周 · 工程性能、流式交互、可观测与部署  
 > **承前启后**：Day 24–28 我们陆续打通了 Profiling、分层缓存、FastAPI 异步化、SSE 流式输出与批处理调度，但一旦 Agent 上线运行，系统依然是个“黑盒”——哪个节点耗时飙高、一次诊断花了多少 Token 与美元、HTTP 错误率或并发水位是否异常，靠 `print` 根本无从得知。今天我们把系统接入**双维度可观测体系**：**Langfuse（OpenTelemetry Trace 树 + Token 成本账本）**管“单次请求内部发生了什么”，**Prometheus（时序 RED 指标 + 自定义 AI 业务指标）**管“系统整体健康度与吞吐水位”。
 
 ---
@@ -70,4 +70,4 @@ uv run python learning/Daily/Day-29-可观测性-Langfuse与Prometheus/day29.py
 
 - **阶段里程碑**：本阶段（第 4–5 周，Day 24–31）共 8 个学习日，本课为第 **6 / 8** 天，距离 **Day 31（Docker Compose 全栈 + Locust 压测报告）** 还有 **2** 个学习日。
 - **⚠️ 前置物料预警（Day 30–31 必用！）**：
-  - **Day 30** 将编写多阶段 `Dockerfile` 并本地构建镜像，**Day 31** 将使用 **Docker Compose** 拉起 `FastAPI + Redis + Milvus` 并跑 **Locust** 压测。请提前确认本机 **Docker Desktop** 可正常启动且支持镜像拉取，避免占用后续编码时间！
+  - **Day 30** 将编写多阶段 `Dockerfile` 并本地构建镜像，**Day 31** 将使用轻量化 **Docker Compose**（`FastAPI + Redis` + 卷挂载 `Milvus-Lite`，Standalone Milvus 三件套作为可选扩展）并跑 **Locust** 双口径压测。请提前确认本机 **Docker Desktop** 可正常启动，并预先执行 `uv add structlog locust`，避免占用后续夜间编码时间！

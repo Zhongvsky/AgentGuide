@@ -1,6 +1,6 @@
 # Day 26 · FastAPI 异步化（`AsyncOpenAI` / `httpx` + 并发工具调度）
 
-> 第 26 / 64 个学习日（第 4–5 周 · 第 3 / 8 天）｜第 4–5 周 · 工程性能、流式交互、可观测与部署  
+> 第 26 / 62 个学习日（第 4–5 周 · 第 3 / 8 天）｜第 4–5 周 · 工程性能、流式交互、可观测与部署  
 > **承前启后**：Day 25 我们用 Prompt Caching 与 Redis 打掉了重复请求的延迟；但当遇到**全新未命中请求**、需要同时查多路 RAG、跑多个独立图像算子、再调模型总结时，如果继续用同步阻塞 I/O（`requests` / 同步 `OpenAI`）串行排队，单次请求延迟等于所有步骤耗时之和，且一个 CPU 算子就能把整个 FastAPI 事件循环卡死。今天把全链路升级为 **非阻塞异步并发（`httpx.AsyncClient` + `asyncio.gather` + `asyncio.to_thread` + `AsyncOpenAI`）**。
 
 ---

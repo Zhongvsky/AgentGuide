@@ -1,6 +1,6 @@
 # Day 28 · Batching 与推理原理（Embedding/Rerank 批处理 + KV Cache / PagedAttention / TTFT·TPOT）
 
-> 第 28 / 64 个学习日（第 4–5 周 · 第 5 / 8 天）｜第 4–5 周 · 工程性能、流式交互、可观测与部署  
+> 第 28 / 62 个学习日（第 4–5 周 · 第 5 / 8 天）｜第 4–5 周 · 工程性能、流式交互、可观测与部署  
 > **承前启后**：Day 26 与 Day 27 我们用异步并发和 SSE 流式输出打通了接口层的“吞吐”与“首响体验”，但如果底层 Embedding、Cross-Encoder 重排和大模型推理本身还是逐条串行调用或显存低效碎片化，GPU/CPU 算力就会在空转与无效 Padding 中被白白浪费。今天聚焦 **推理引擎侧的高效批处理（Batching）与显存调度原理**——既手撕真实本地 BGE 模型的动态分桶/微批调度，又用可计算代码彻底吃透 KV Cache、PagedAttention、Prefix Caching 与 TTFT/TPOT 指标。
 
 ---

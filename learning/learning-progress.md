@@ -1,25 +1,25 @@
-# 60 天学习进度追踪
+# 62 天学习进度追踪
 
 ## 节奏设定
 
 - **学习节奏**：按需推进（不限周几），触发且未锁定即推进当前学习日（2026-11-28 起取消“每周一至周三学习、周四至周日休息”的星期限制）
 - **时间预算**：单次实操约 2 小时（有效纯编码 + 调试控制在 ~90 分钟内）
 - **start_date**: 2026-10-20（周二，第 1 个学习日）
-- **预计完成**: 2027-03-09（周二，第 60 个学习日），全程约 20 周
+- **预计完成**: 按需推进动态排期（共 62 个学习日：60 天主体 + 第 3 周 2 天深化；截至 Day 28 已完成 28 / 62）
 - 说明：「Day N」= 第 N 个学习日，**不是自然日**；进度只由 next_day 驱动，不按日期差推算
 - 起始周说明：10-19（周一）不计入，第 1 周实际只有 10-20、10-21 两个学习日；Day 3 从 2026-10-26 周一开始
 
 ## 当前状态
 
-- **next_day**: 30（下一个待下发的学习日）
-- **next_day 锁定**: 否（Day 28 已通关，Day 29 已预下发待打卡）
-- **已下发学习日数**: 29
-- **已完成学习日数**: 28（Day 1–28 全通，第 4–5 周第 5 天顺利通关！Day 29 已预下发待打卡）
+- **next_day**: 34（下一个待下发的学习日）
+- **next_day 锁定**: 否（Day 32 已通关，Day 33 已预下发待打卡）
+- **已下发学习日数**: 31（跳过 Day 29–31，当前已预下发至 Day 33）
+- **已完成学习日数**: 29（Day 1–28、Day 32 通关；Day 29–31 已跳过；Day 33 已预下发待打卡；全路线共 62 个学习日）
 - **连续未完成**: 0
 - **待下发草稿**: 无
 - **路线图**: learning/learning-roadmap.md
 - **任务卡目录**: learning/learning-cards/
-- **当前阶段**: 第 4–5 周 · 工程性能、流式交互、可观测与部署（Day 24–31，已完成 Day 28）
+- **当前阶段**: 第 6 周 · LangGraph + VLM 多模态 + Agent Eval（Day 32–39，已完成 Day 32）
 
 ## 打卡记录
 
@@ -54,7 +54,11 @@
 | 26 | 2026-12-14 周一 | FastAPI 异步化（AsyncOpenAI / httpx + 并发工具） | ①异步并发工具调度与隔离降级 ②`httpx.AsyncClient` 与非阻塞算子卸载 ③FastAPI `/diagnose` 并发编排与事件循环心跳验收 | 已完成 | 手撕单任务超时/异常隔离并发工具调度、`httpx.AsyncClient` 并发批量检索与 `asyncio.to_thread` CPU 算子卸载、以及 FastAPI `POST /diagnose` 三路并发编排与心跳压测；排查并修复工具签名解包、`TimeoutError` 空串、`BaseException` 与 `resp.status_code` 短路顺序、`async with` 上下文、`response_class` vs `response_model` 及 `[coro] * n` 协程复用陷阱；实测 5 路工具并发 `191.6 ms`、3 路 RAG `62.8 ms`、CPU 算子卸载心跳 `7` 次，4 并发压测串行 `353.83 ms -> 30.75 ms`（`11.51x` 加速，心跳 `14` 次），`AsyncOpenAI` 并发双请求 `3131.6 ms`，全绿灯通关！ |
 | 27 | 2026-12-15 周二 | SSE 流式输出（StreamingResponse + Agent 步骤推送） | ①SSE 帧编解码与粘包/心跳解析 ②Agent 步骤与 Token 异步事件生成器 ③FastAPI `StreamingResponse` 与流式 TTFE 验收 | 已完成 | 手撕 SSE 帧编解码与跨分片字节缓冲重组、分阶段异常隔离事件流生成器、以及 FastAPI `StreamingResponse`（`text/event-stream` + `no-cache`/`X-Accel-Buffering: no`）路由与真流式 TTFE 客户端；攻克 `continue` 跳过缓冲清空、`bytes([c])` 语义、异步生成器 `yield`/`return` 作用域、`response_model=StreamingResponse` 误用及 `SSEEvent` 拆包五类坑点；本地真实 `uvicorn` 实测 `TTFE: 4.0 ms` vs `总耗时: 336.7 ms`（84x 提前首响应），`AsyncOpenAI` 真实流探针 `TTFT: 8573.0 ms` / `总耗时: 8840.0 ms`，三关全绿灯通关！ |
 | 28 | 2026-12-16 周三 | Batching 与推理原理（Embedding/Rerank 批处理 + KV Cache / PagedAttention） | ①Token 预算切批与长度分桶批编码 ②Cross-Encoder 批重排与异步微批队列 ③KV Cache 显存、PagedAttention 块分配与 TTFT/TPOT | 已完成 | 手撕双约束分桶切批（Padding `2565 -> 1373` 降幅 `46.5%`，还原余弦 `1.000000`）、Cross-Encoder 批重排（真值 `0.9997` 置顶）与 `AsyncMicroBatchQueue`（10 并发聚为 `3` 批，均批 `3.33` 条）、以及 KV Cache（GQA 省 `75.0%`）/ Paged+Prefix（省 `93.9%`）/ TTFT `280.0 ms`·TPOT `45.0 ms`·ITL P95 `97.5 ms` 量化计算；排查并修复 `len(texts)` 误乘、`max_token` 未归零、重复文本键覆盖、重排漏排序、`Future` 长度与生命期隔离及 `gen_lens[i] < 0` 笔误，全绿灯通关！ |
-| 29 | 待定 | 可观测性（Langfuse + Prometheus） | ①Token 成本精算与 Langfuse 嵌套追踪 ②OTel Span 树结构与用量账本审计 ③FastAPI Prometheus `/metrics` 暴露与解析 | 待打卡 | — |
+| 29 | 2026-12-28 跳过 | 可观测性（Langfuse + Prometheus） | ①Token 成本精算与 Langfuse 嵌套追踪 ②OTel Span 树结构与用量账本审计 ③FastAPI Prometheus `/metrics` 暴露与解析 | 已跳过 | 用户主动跳过 Day 29–31，直接进入第 6 周 LangGraph（骨架与任务卡保留，可随时回补） |
+| 30 | 2026-12-28 跳过 | 结构化日志与单机镜像（`structlog` + Docker 多阶段构建） | — | 已跳过 | 用户主动跳过 Day 29–31，后续按需回补 |
+| 31 | 2026-12-28 跳过 | Docker Compose 与 Locust 压测 | — | 已跳过 | 用户主动跳过 Day 29–31，后续按需回补 |
+| 32 | 2026-12-28 周一 | LangGraph ①：状态与路由 | ①`merge_trace` 归约器与 `parse_ticket_node` 局部更新 ②`route_after_parse` 与 `route_after_specialist` 条件路由 ③`build_isp_routing_graph` 7 节点闭环与 Mermaid 导出 | 已完成 | 吃透受控黑板心智模型（超步+不可变Reducer+显式拓扑）、`add_edge([list])` AND 栅栏与 XOR 汇聚差异、`START`/`END` 常量及 `path_map` 字符串映射；攻克 `strip()`/`None` 边界、`TypedDict` 类误读、平票前两名比较及 `path_map` 误填函数名字符串，6 条 ISP 工单轨迹与 Mermaid 拓扑 100% 达标通关！ |
+| 33 | 待定 | LangGraph ②：循环纠错闭环 | ①`make_agent_node` 增量消息与步数推进 ②`route_after_agent` 熔断优先路由 ③`ToolNode` 异常回流自愈循环图与 3 场景验收 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 
@@ -62,10 +66,10 @@
 |---|---|---|---|
 | 第 1 周收尾 | Day 7 | 2026-11-04 周三 | Naive RAG 项目 Docker 化跑通 |
 | 第 2 周收尾 | Day 14 | 2026-11-23 周一 | 混合检索 + Reranker + Milvus 升级完成 |
-| 第 3 周收尾（含加餐） | Day 23 | — | ISP 研究助手 + MCP + 真实 LLM + 持久化与熔断全栈巩固 |
-| 第 4–5 周收尾 | Day 31 | — | Docker Compose 全栈（FastAPI + Redis + Milvus）+ Locust QPS/P99 基准报告 |
+| 第 3 周收尾（含加餐） | Day 23 | 2026-12-05 周六 | ISP 研究助手 + MCP + 真实 LLM + 持久化与熔断全栈巩固 |
+| 第 4–5 周收尾 | Day 31 | 2026-12-28（已跳过） | 已按用户节奏跳过 Day 29–31，可随时回补 |
 | 第 6 周收尾 | Day 39 | — | LangGraph 编排 + VLM/算子 MCP 协同 + Agent Eval 离线基线 |
-| 项目一收尾 | Day 47 | — | ISP 故障排查专家 RAG 实战与压测达标（P99 < 300ms，Faithfulness > 0.90） |
+| 项目一收尾 | Day 47 | — | ISP 故障排查专家 RAG 实战与压测达标（检索/缓存 P99 < 300ms，Faithfulness > 0.90） |
 | 项目二收尾 | Day 58 | — | 画质故障自动诊断 Agent 全栈联调与 Agent Eval 达标 |
 | 全周期收尾 | Day 62 | — | 简历量化 + 架构图 + 系统设计 + 1v1 模拟面试（60天主体+2天第3周深化） |
 
@@ -81,7 +85,11 @@
 ## 欠账与调整记录
 
 - 连续 3 个学习日未完成时，需考虑把 next_day 回退 1-2 天巩固，而不是继续往前推
-- 当前欠账：**0 天**（首周 7 天、第 2 周 7 天及 Day 15–21 全部闭环；Day 22 今日实操中，Day 23 已预下发）。
+- **当前欠账**：**0 天**（Day 1–28、Day 32 全部闭环通关；Day 29–31 已按用户指令跳过）。
+- **2026-12-28（周一，预下发 Day 33）**：用户确认预下发下一单元，按「零剧透纯契约铁律」新建 `Day-33-LangGraph2-循环纠错闭环.md` 与 `learning/Daily/Day-33-LangGraph2-循环纠错闭环/day33.py`（3 关离线闭环：`make_agent_node` + `route_after_agent` 熔断 + `ToolNode` 报错回流自愈），`next_day` 33→34，`已下发` 30→31，同步挂载 `mkdocs.yml` 与 `index.md` 并推送部署 GitHub Pages。
+- **2026-12-28（周一，Day 32 通关！）**：完成 Day 32「LangGraph ①：状态与路由」三关全绿灯验收，`已完成` 28→29，复盘沉淀至 [Gemini-Study.md](Daily/Day-32-LangGraph1-状态与路由/Gemini-Study.md)。
+- **2026-12-28（周一，跳过 Day 29–31，启航第 6 周 LangGraph）**：用户明确指令跳过 Day 29–31（可观测性、`structlog`/多阶段 Docker、Docker Compose/Locust），直接开始 LangGraph。已将 Day 29–31 标为 `已跳过`（Day 29 卡片与代码骨架原地保留便于回补），新建 `Day-32-LangGraph1-状态与路由.md` 与 `learning/Daily/Day-32-LangGraph1-状态与路由/day32.py` 纯契约 3 关骨架（已预装 `langgraph 1.2.16`），`next_day` 30→33，挂载至 `mkdocs.yml` 与 `index.md`。
+- **2026-12-17（周四，文档一致性同步与 Roadmap 微调，今日不开启新课）**：① 统一将全路线总天数口径校准为 **62 天**（修正 `learning-roadmap.md` 项目二/简历三件套旧编号、`index.md` 与 `automation-prompt.md` 过期天号、以及 Day 24–29 卡片顶部的 `64 -> 62` 漂移），并勾选第 3 周与第 4–5 周已完成的手撕清单；② 将 Day 31 Docker Compose 调整为轻量化高 ROI 方案（`FastAPI + Redis + 卷挂载 Milvus-Lite`，Standalone Milvus 三件套作为可选扩展）；③ 将项目一 `P99 < 300ms` 明确拆分为「检索/缓存链路 P99 < 300ms + 端到端 `/ask` SSE TTFT」双口径；④ 补充第 6 周依赖预装、Day 36 VLM 多模态连通性探针预警、Day 35 `Send` 并行分支、Day 54 防注入隔离与合成物理退化测试图策略。本日未修改 `next_day`（维持 30）与 Day 29「待打卡」状态。
 - **2026-12-04（周五，节奏锁定调整）**：用户确认今晚专注完成昨日尚未编码的 Day 22，已将 `next_day 锁定` 设为「是」，将 Day 23 暂标为「待定 / 待打卡（已预下发）」，待 Day 22 与 Day 23 依次通关后再恢复自动推进。
 - **2026-12-04（周五）**：正常下发 Day 23「第 3 周深化②：生产级 MCP 联合实战（第 3 周全栈收官）」，`next_day` 23→24，已下发 22→23，已完成维持 21，连续未完成 0→1（Day 22 仍为「进行中」，三个关卡待编码验收）。新建 `Day-23-第3周深化2-生产级MCP联合实战.md` 与 `learning/Daily/Day-23-第3周深化2-生产级MCP联合实战/` 纯契约双文件骨架（`isp_prod_mcp_server.py` + `day23.py`），并挂载至 `mkdocs.yml`。
 - **2026-11-27（周五，Day 18–60 路线图与生成规则重大重构）**：结合工作日夜间 2 小时（有效纯编码 ~90 分钟）时间预算与计算摄影/ISP 核心壁垒，保留 Day 1–17 原记录，重构 Day 18–60 全部 43 个夜间里程碑单元：①第 3 周收尾升级为 Context Engineering（Day 19）、运行时熔断护栏（Day 20）、ISP 研究助手 + MCP Server（Day 21）；②第 4–5 周压缩为 8 晚（Day 22–29），跳过重型本地推理/监控运维，转向 Prompt Caching + Redis、Async + SSE、Langfuse Cloud + Prometheus + `structlog`、Docker Compose + Locust；③第 6 周重构为 8 晚（Day 30–37），砍掉 AutoGen/CrewAI Demo，改为 4 晚 LangGraph + 2 晚 VLM 多模态（定性初筛+算子复核 MCP）+ 2 晚 Agent Eval；④第 7–8 周扩容至 23 晚（Day 38–60），项目一 8 晚、项目二 11 晚（2 个深度物理算子 + 3 个轻量确定性工具 + MCP + LangGraph + 参数白名单/HITL + SSE + Agent Eval）、简历与面试冲刺 4 晚。同步更新 `learning-roadmap.md`、`learning-progress.md`、`index.md`、`AGENTS.md`、`automation-prompt.md` 与 `Day-18-FunctionCalling实战.md`。
