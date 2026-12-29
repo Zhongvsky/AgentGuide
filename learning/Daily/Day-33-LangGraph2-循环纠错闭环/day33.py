@@ -19,8 +19,9 @@ from typing import Annotated, Any, Callable, Dict, List, Literal, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
-from langgraph.graph import END
+from langgraph.graph import END, StateGraph, START
 from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode
 
 # Windows 控制台 UTF-8 防御
 if hasattr(sys.stdout, "reconfigure"):
@@ -60,7 +61,9 @@ def calc_halo_score(chip: str, edge_gain: float) -> str:
     """计算指定芯片平台在给定边缘增益下的 Halo 风险评分（仅用于离线模拟验证）。"""
     chip_norm = chip.upper().strip()
     if chip_norm not in VALID_CHIPS:
-        raise ValueError(f"不支持的芯片平台 '{chip}'，合法取值仅限: {sorted(VALID_CHIPS)}")
+        raise ValueError(
+            f"不支持的芯片平台 '{chip}'，合法取值仅限: {sorted(VALID_CHIPS)}"
+        )
     if edge_gain <= 0 or edge_gain > 10.0:
         raise ValueError(f"edge_gain={edge_gain} 越界，合法范围必须是 (0, 10.0]")
     risk = round(edge_gain * 1.35, 2)
@@ -113,7 +116,14 @@ def make_agent_node(llm_fn: LLMCallable) -> Callable[[ToolAgentState], Dict[str,
         - 若 state 中缺少 "messages"，应以空列表传给 llm_fn。
     """
     # TODO: 实现 make_agent_node 节点工厂契约
-    raise NotImplementedError("【关卡 1 待实现】：请实现 make_agent_node！完成后删除本行。")
+
+    def _inference(state: ToolAgentState):
+        messages = state.get("messages", [])
+        steps = state.get("steps", 0)
+        ai_message = llm_fn(messages)
+        return {"messages": [ai_message], "steps": steps + 1}
+
+    return _inference
 
 
 # ==========================================
@@ -141,7 +151,19 @@ def route_after_agent(state: ToolAgentState) -> AgentRoute:
         - 纯只读决策函数，绝不修改 state。
     """
     # TODO: 实现 route_after_agent 条件路由契约
-    raise NotImplementedError("【关卡 2 待实现】：请实现 route_after_agent！完成后删除本行。")
+
+    messages = state.get("messages", [])
+    if not messages:
+        return "__end__"
+
+    msg_latest = messages[-1]
+    if getattr(msg_latest, "tool_calls", None):
+        if state.get("steps", 0) >= state.get("max_steps", 4):
+            return "halt"
+        else:
+            return "tools"
+    else:
+        return "__end__"
 
 
 # ==========================================
@@ -177,9 +199,28 @@ def build_self_correcting_tool_graph(
         - 返回: 已编译的可执行图对象（支持 .invoke(initial_state) 与 .get_graph().draw_mermaid()）。
     """
     # TODO: 实现 build_self_correcting_tool_graph 循环图装配与编译契约
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 build_self_correcting_tool_graph！完成后删除本行。"
+
+    builder = StateGraph(ToolAgentState)
+
+    agent_node = make_agent_node(llm_fn)
+    tools_node = ToolNode(tools, handle_tool_errors=True)
+
+    builder.add_node("agent", agent_node)
+    builder.add_node("tools", tools_node)
+    builder.add_node("halt", halt_node)
+
+    builder.add_edge(START, "agent")
+    builder.add_conditional_edges(
+        source="agent",
+        path=route_after_agent,
+        path_map={"tools": "tools", "halt": "halt", "__end__": END},
     )
+    builder.add_edge("tools", "agent")
+    builder.add_edge("halt", END)
+
+    graph = builder.compile()
+
+    return graph
 
 
 # ==========================================
@@ -274,14 +315,19 @@ def run_level_1_tests() -> None:
     state_in: ToolAgentState = {"messages": [HumanMessage(content="hi")], "steps": 2}
     state_snap = copy.deepcopy(state_in)
     delta = agent_node(state_in)
-    assert set(delta.keys()) == {"messages", "steps"}, f"应仅返回 {{'messages', 'steps'}}，实际: {set(delta.keys())}"
+    assert set(delta.keys()) == {
+        "messages",
+        "steps",
+    }, f"应仅返回 {{'messages', 'steps'}}，实际: {set(delta.keys())}"
     assert delta["messages"] == [fake_ai], f"messages 增量异常: {delta['messages']}"
     assert delta["steps"] == 3, f"steps 应递增为 3，实际: {delta['steps']}"
     assert seen_counts == [1], f"传入 llm_fn 的消息数应为 1，实际: {seen_counts}"
     assert state_in == state_snap, "make_agent_node 不可原地修改入参 state！"
 
     delta_empty = agent_node({})
-    assert delta_empty["steps"] == 1 and seen_counts[-1] == 0, "缺失 messages/steps 时兜底异常！"
+    assert (
+        delta_empty["steps"] == 1 and seen_counts[-1] == 0
+    ), "缺失 messages/steps 时兜底异常！"
     print("  ✅ 关卡 1 通过！Agent 节点增量更新与不可变契约达标。")
 
 
@@ -289,7 +335,13 @@ def run_level_2_tests() -> None:
     print("▶ [关卡 2] 校验 route_after_agent...")
     ai_with_call = AIMessage(
         content="",
-        tool_calls=[{"name": "calc_halo_score", "args": {"chip": "SA8155", "edge_gain": 2.0}, "id": "c1"}],
+        tool_calls=[
+            {
+                "name": "calc_halo_score",
+                "args": {"chip": "SA8155", "edge_gain": 2.0},
+                "id": "c1",
+            }
+        ],
     )
     ai_plain = AIMessage(content="done")
     cases = [
@@ -301,7 +353,7 @@ def run_level_2_tests() -> None:
         ({"messages": [ai_with_call], "steps": 4, "max_steps": 4}, "halt"),
         ({"messages": [ai_with_call], "steps": 5, "max_steps": 4}, "halt"),
         ({"messages": [ai_with_call], "steps": 4}, "halt"),  # max_steps 缺失默认 4
-        ({"messages": [ai_with_call]}, "tools"),             # steps 缺失默认 0, max_steps 默认 4
+        ({"messages": [ai_with_call]}, "tools"),  # steps 缺失默认 0, max_steps 默认 4
     ]
     for inp, expected in cases:
         snap = copy.deepcopy(inp)
@@ -317,43 +369,82 @@ def run_level_3_tests() -> None:
     # 场景 A：正常单轮工具调用
     app_ok = build_self_correcting_tool_graph(make_normal_llm(), ISP_TOOLS)
     res_ok = app_ok.invoke(
-        {"messages": [HumanMessage(content="评估 SA8155 增益 5.0 的 Halo 风险")], "steps": 0, "max_steps": 4, "halted": False}
+        {
+            "messages": [HumanMessage(content="评估 SA8155 增益 5.0 的 Halo 风险")],
+            "steps": 0,
+            "max_steps": 4,
+            "halted": False,
+        }
     )
     assert res_ok["halted"] is False, "场景 A 不应触发熔断！"
     assert res_ok["steps"] == 2, f"场景 A 期望 steps=2，实际 {res_ok['steps']}"
-    assert "halo_risk=6.75" in res_ok["messages"][-1].content, f"场景 A 输出异常: {res_ok['messages'][-1].content}"
+    assert (
+        "halo_risk=6.75" in res_ok["messages"][-1].content
+    ), f"场景 A 输出异常: {res_ok['messages'][-1].content}"
 
     # 场景 B：首轮参数错误 -> ToolMessage(status='error') 回流 -> 次轮自愈成功
     app_fix = build_self_correcting_tool_graph(make_self_correcting_llm(), ISP_TOOLS)
     res_fix = app_fix.invoke(
-        {"messages": [HumanMessage(content="帮我核验 SA8295 增益 6.0")], "steps": 0, "max_steps": 4, "halted": False}
+        {
+            "messages": [HumanMessage(content="帮我核验 SA8295 增益 6.0")],
+            "steps": 0,
+            "max_steps": 4,
+            "halted": False,
+        }
     )
     tool_msgs_b = [m for m in res_fix["messages"] if isinstance(m, ToolMessage)]
     assert res_fix["halted"] is False, "场景 B 自愈后不应触发熔断！"
-    assert res_fix["steps"] == 3, f"场景 B 期望 steps=3（报错1+修正1+总结1），实际 {res_fix['steps']}"
-    assert len(tool_msgs_b) == 2, f"场景 B 期望 2 条 ToolMessage，实际 {len(tool_msgs_b)}"
-    assert getattr(tool_msgs_b[0], "status", "") == "error", "首轮工具异常必须转为 status='error' 的 ToolMessage 回流！"
-    assert "SA9999" in str(tool_msgs_b[0].content) or "不支持" in str(tool_msgs_b[0].content)
-    assert "halo_risk=8.1" in str(tool_msgs_b[1].content), f"次轮纠错未成功: {tool_msgs_b[1].content}"
+    assert (
+        res_fix["steps"] == 3
+    ), f"场景 B 期望 steps=3（报错1+修正1+总结1），实际 {res_fix['steps']}"
+    assert (
+        len(tool_msgs_b) == 2
+    ), f"场景 B 期望 2 条 ToolMessage，实际 {len(tool_msgs_b)}"
+    assert (
+        getattr(tool_msgs_b[0], "status", "") == "error"
+    ), "首轮工具异常必须转为 status='error' 的 ToolMessage 回流！"
+    assert "SA9999" in str(tool_msgs_b[0].content) or "不支持" in str(
+        tool_msgs_b[0].content
+    )
+    assert "halo_risk=8.1" in str(
+        tool_msgs_b[1].content
+    ), f"次轮纠错未成功: {tool_msgs_b[1].content}"
 
     # 场景 C：持续错误触发 max_steps 熔断
     app_halt = build_self_correcting_tool_graph(make_infinite_retry_llm(), ISP_TOOLS)
     res_halt = app_halt.invoke(
-        {"messages": [HumanMessage(content="不断尝试错误参数")], "steps": 0, "max_steps": 3, "halted": False}
+        {
+            "messages": [HumanMessage(content="不断尝试错误参数")],
+            "steps": 0,
+            "max_steps": 3,
+            "halted": False,
+        }
     )
     assert res_halt["halted"] is True, "场景 C 必须触发 halt 熔断！"
-    assert res_halt["steps"] == 3, f"场景 C 期望在 steps=3 时熔断，实际 {res_halt['steps']}"
-    assert "熔断终止" in res_halt["messages"][-1].content, f"场景 C 末尾缺少熔断说明: {res_halt['messages'][-1].content}"
+    assert (
+        res_halt["steps"] == 3
+    ), f"场景 C 期望在 steps=3 时熔断，实际 {res_halt['steps']}"
+    assert (
+        "熔断终止" in res_halt["messages"][-1].content
+    ), f"场景 C 末尾缺少熔断说明: {res_halt['messages'][-1].content}"
 
     mermaid_src = app_fix.get_graph().draw_mermaid()
-    assert "agent" in mermaid_src and "tools" in mermaid_src and "halt" in mermaid_src, "Mermaid 拓扑缺少关键节点！"
+    assert (
+        "agent" in mermaid_src and "tools" in mermaid_src and "halt" in mermaid_src
+    ), "Mermaid 拓扑缺少关键节点！"
 
     print("\n--- 三大场景实测汇总 ---")
     print(f"{'场景':<18} {'steps':<6} {'halted':<7} {'工具消息数':<8} 最终输出摘要")
     print("-" * 100)
-    print(f"{'A: 正常单轮调用':<18} {res_ok['steps']:<6} {str(res_ok['halted']):<7} {1:<8} {res_ok['messages'][-1].content}")
-    print(f"{'B: 报错自动纠错':<18} {res_fix['steps']:<6} {str(res_fix['halted']):<7} {len(tool_msgs_b):<8} {res_fix['messages'][-1].content}")
-    print(f"{'C: 死循环熔断':<18} {res_halt['steps']:<6} {str(res_halt['halted']):<7} {len([m for m in res_halt['messages'] if isinstance(m, ToolMessage)]):<8} {res_halt['messages'][-1].content}")
+    print(
+        f"{'A: 正常单轮调用':<18} {res_ok['steps']:<6} {str(res_ok['halted']):<7} {1:<8} {res_ok['messages'][-1].content}"
+    )
+    print(
+        f"{'B: 报错自动纠错':<18} {res_fix['steps']:<6} {str(res_fix['halted']):<7} {len(tool_msgs_b):<8} {res_fix['messages'][-1].content}"
+    )
+    print(
+        f"{'C: 死循环熔断':<18} {res_halt['steps']:<6} {str(res_halt['halted']):<7} {len([m for m in res_halt['messages'] if isinstance(m, ToolMessage)]):<8} {res_halt['messages'][-1].content}"
+    )
 
     print("\n--- 编译后 Mermaid 拓扑 ---")
     print(mermaid_src)
@@ -365,7 +456,9 @@ def main() -> None:
         run_level_1_tests()
         run_level_2_tests()
         run_level_3_tests()
-        print("\n🎉 [PASSED]: Day 33 关卡全通！LangGraph ToolNode 循环纠错与熔断闭环完成！")
+        print(
+            "\n🎉 [PASSED]: Day 33 关卡全通！LangGraph ToolNode 循环纠错与熔断闭环完成！"
+        )
     except NotImplementedError as exc:
         print(f"\n🚧 当前进度停在待实现关卡：{exc}")
     except AssertionError as exc:

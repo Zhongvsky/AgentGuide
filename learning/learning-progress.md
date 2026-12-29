@@ -11,15 +11,15 @@
 
 ## 当前状态
 
-- **next_day**: 34（下一个待下发的学习日）
-- **next_day 锁定**: 否（Day 32 已通关，Day 33 已预下发待打卡）
-- **已下发学习日数**: 31（跳过 Day 29–31，当前已预下发至 Day 33）
-- **已完成学习日数**: 29（Day 1–28、Day 32 通关；Day 29–31 已跳过；Day 33 已预下发待打卡；全路线共 62 个学习日）
+- **next_day**: 35（下一个待下发的学习日）
+- **next_day 锁定**: 否（Day 32–33 已通关，Day 34 已预下发待打卡）
+- **已下发学习日数**: 32（跳过 Day 29–31，当前已预下发至 Day 34）
+- **已完成学习日数**: 30（Day 1–28、Day 32–33 通关；Day 29–31 已跳过；Day 34 已预下发待打卡；全路线共 62 个学习日）
 - **连续未完成**: 0
 - **待下发草稿**: 无
 - **路线图**: learning/learning-roadmap.md
 - **任务卡目录**: learning/learning-cards/
-- **当前阶段**: 第 6 周 · LangGraph + VLM 多模态 + Agent Eval（Day 32–39，已完成 Day 32）
+- **当前阶段**: 第 6 周 · LangGraph + VLM 多模态 + Agent Eval（Day 32–39，已完成 Day 32–33）
 
 ## 打卡记录
 
@@ -58,7 +58,8 @@
 | 30 | 2026-12-28 跳过 | 结构化日志与单机镜像（`structlog` + Docker 多阶段构建） | — | 已跳过 | 用户主动跳过 Day 29–31，后续按需回补 |
 | 31 | 2026-12-28 跳过 | Docker Compose 与 Locust 压测 | — | 已跳过 | 用户主动跳过 Day 29–31，后续按需回补 |
 | 32 | 2026-12-28 周一 | LangGraph ①：状态与路由 | ①`merge_trace` 归约器与 `parse_ticket_node` 局部更新 ②`route_after_parse` 与 `route_after_specialist` 条件路由 ③`build_isp_routing_graph` 7 节点闭环与 Mermaid 导出 | 已完成 | 吃透受控黑板心智模型（超步+不可变Reducer+显式拓扑）、`add_edge([list])` AND 栅栏与 XOR 汇聚差异、`START`/`END` 常量及 `path_map` 字符串映射；攻克 `strip()`/`None` 边界、`TypedDict` 类误读、平票前两名比较及 `path_map` 误填函数名字符串，6 条 ISP 工单轨迹与 Mermaid 拓扑 100% 达标通关！ |
-| 33 | 待定 | LangGraph ②：循环纠错闭环 | ①`make_agent_node` 增量消息与步数推进 ②`route_after_agent` 熔断优先路由 ③`ToolNode` 异常回流自愈循环图与 3 场景验收 | 待打卡 | — |
+| 33 | 2026-12-29 周二 | LangGraph ②：循环纠错闭环 | ①`make_agent_node` 增量消息与步数推进 ②`route_after_agent` 熔断优先路由 ③`ToolNode` 异常回流自愈循环图与 3 场景验收 | 已完成 | 吃透超步（Super-step）结算与 `add_messages`（Append-or-Update）原理、`StateNode` 鸭子类型 `Protocol` 与 `ToolNode` 内部按 `name` 分发/并发能力；排查并修复增量未包列表与 `tool_calls=[] is not None` 误判两大细节；正常调用（2步）、报错自愈（3步/2工具消息）、死循环熔断（`steps=3`/`halted=True`）及 Mermaid 拓扑全绿灯通关！ |
+| 34 | 待定 | LangGraph ③：断点恢复与 HITL | ①`human_approval_node` 低风险放行与 `interrupt` 挂起改值 ②`build_hitl_tuning_graph` 4节点装配与 `Checkpointer` ③`run_hitl_workflow` `get_state` 断点探测与 `Command` 多线程隔离恢复 | 待打卡 | — |
 
 ## 周度里程碑（按学习日，3 天/周节奏）
 
@@ -85,7 +86,9 @@
 ## 欠账与调整记录
 
 - 连续 3 个学习日未完成时，需考虑把 next_day 回退 1-2 天巩固，而不是继续往前推
-- **当前欠账**：**0 天**（Day 1–28、Day 32 全部闭环通关；Day 29–31 已按用户指令跳过）。
+- **当前欠账**：**0 天**（Day 1–28、Day 32–33 全部闭环通关；Day 29–31 已按用户指令跳过）。
+- **2026-12-29（周二，预下发 Day 34）**：用户确认预下发下一单元，按「零剧透纯契约铁律」新建 `Day-34-LangGraph3-断点恢复与HITL.md` 与 `learning/Daily/Day-34-LangGraph3-断点恢复与HITL/day34.py`（3 关离线闭环：`human_approval_node` + `build_hitl_tuning_graph` + `run_hitl_workflow` 多 `thread_id` 隔离），`next_day` 34→35，`已下发` 31→32，同步挂载 `mkdocs.yml` 与 `index.md` 并推送部署 GitHub Pages。
+- **2026-12-29（周二，Day 33 通关！）**：完成 Day 33「LangGraph ②：循环纠错闭环」三关全绿灯验收，`已完成` 29→30，复盘沉淀至 [Gemini-Study.md](Daily/Day-33-LangGraph2-循环纠错闭环/Gemini-Study.md)。
 - **2026-12-28（周一，预下发 Day 33）**：用户确认预下发下一单元，按「零剧透纯契约铁律」新建 `Day-33-LangGraph2-循环纠错闭环.md` 与 `learning/Daily/Day-33-LangGraph2-循环纠错闭环/day33.py`（3 关离线闭环：`make_agent_node` + `route_after_agent` 熔断 + `ToolNode` 报错回流自愈），`next_day` 33→34，`已下发` 30→31，同步挂载 `mkdocs.yml` 与 `index.md` 并推送部署 GitHub Pages。
 - **2026-12-28（周一，Day 32 通关！）**：完成 Day 32「LangGraph ①：状态与路由」三关全绿灯验收，`已完成` 28→29，复盘沉淀至 [Gemini-Study.md](Daily/Day-32-LangGraph1-状态与路由/Gemini-Study.md)。
 - **2026-12-28（周一，跳过 Day 29–31，启航第 6 周 LangGraph）**：用户明确指令跳过 Day 29–31（可观测性、`structlog`/多阶段 Docker、Docker Compose/Locust），直接开始 LangGraph。已将 Day 29–31 标为 `已跳过`（Day 29 卡片与代码骨架原地保留便于回补），新建 `Day-32-LangGraph1-状态与路由.md` 与 `learning/Daily/Day-32-LangGraph1-状态与路由/day32.py` 纯契约 3 关骨架（已预装 `langgraph 1.2.16`），`next_day` 30→33，挂载至 `mkdocs.yml` 与 `index.md`。
