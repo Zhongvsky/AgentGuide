@@ -138,9 +138,44 @@ def human_approval_node(state: TuningHITLState) -> Dict[str, Any]:
         - 绝不能原地修改入参 state 或 state["trace"]。
     """
     # TODO: 实现 human_approval_node 人工审批与中断契约
-    raise NotImplementedError(
-        "【关卡 1 待实现】：请实现 human_approval_node！完成后删除本行。"
-    )
+
+    risk_level = state.get("risk_level", "HIGH").upper()
+    if risk_level == "LOW":
+        return {
+            "approval_status": "approved",
+            "final_value": state.get("proposed_value"),
+            "approval_note": "低风险自动放行",
+            "trace": ["approval:auto"],
+        }
+    elif risk_level == "HIGH":
+        payload = {
+            "ticket_id": state.get("ticket_id"),
+            "chip": state.get("chip"),
+            "param_name": state.get("param_name"),
+            "proposed_value": state.get("proposed_value"),
+            "risk_level": state.get("risk_level"),
+            "prompt": f"ticket_id={state.get("ticket_id")},  chip={state.get("chip")},  param_name={state.get("param_name")},  proposed_value={state.get("proposed_value")},  trigger high-risk mannual approval.",
+        }
+        decision = interrupt(payload)
+
+        if decision.get("approved"):
+            return {
+                "approval_status": "approved",
+                "final_value": (
+                    decision.get("override_value")
+                    if decision.get("override_value") is not None
+                    else state.get("proposed_value")
+                ),
+                "approval_note": (decision.get("comment") or "审批通过放行").strip(),
+                "trace": ["approval:approved"],
+            }
+        else:
+            return {
+                "approval_status": "rejected",
+                "final_value": None,
+                "approval_note": (decision.get("comment") or "人工驳回").strip(),
+                "trace": ["approval:rejected"],
+            }
 
 
 # ==========================================
@@ -171,9 +206,29 @@ def build_hitl_tuning_graph(checkpointer: BaseCheckpointSaver) -> Any:
           （支持 .invoke(..., config)、.get_state(config) 与 .get_graph().draw_mermaid()）。
     """
     # TODO: 实现 build_hitl_tuning_graph 装配与持久化编译契约
-    raise NotImplementedError(
-        "【关卡 2 待实现】：请实现 build_hitl_tuning_graph！完成后删除本行。"
+
+    builder = StateGraph(TuningHITLState)
+
+    builder.add_node("propose", propose_tuning_node)
+    builder.add_node("approval", human_approval_node)
+    builder.add_node("apply", apply_tuning_node)
+    builder.add_node("abort", abort_tuning_node)
+
+    builder.add_edge(START, "propose")
+    builder.add_edge("propose", "approval")
+    builder.add_conditional_edges(
+        "approval",
+        lambda state: (
+            "approved" if state.get("approval_status") == "approved" else "others"
+        ),
+        {"approved": "apply", "others": "abort"},
     )
+    builder.add_edge("apply", END)
+    builder.add_edge("abort", END)
+
+    graph = builder.compile(checkpointer)
+
+    return graph
 
 
 # ==========================================
@@ -212,9 +267,25 @@ def run_hitl_workflow(
           发送恢复指令跑完剩余节点，使返回的 next_nodes 为空元组 ()。
     """
     # TODO: 实现 run_hitl_workflow 断点探测与恢复驱动契约
-    raise NotImplementedError(
-        "【关卡 3 待实现】：请实现 run_hitl_workflow！完成后删除本行。"
-    )
+
+    config = {"configurable": {"thread_id": thread_id}}
+    paused = False
+    interrupt_payload = None
+
+    state = app.invoke(initial_state, config)
+
+    if state.get("__interrupt__"):
+        paused = True
+        interrupt_payload = state.get("__interrupt__")[0].value
+        if human_decision is not None:
+            state = app.invoke(Command(resume=human_decision), config)
+
+    return {
+        "paused": paused,
+        "interrupt_payload": interrupt_payload,
+        "next_nodes": app.get_state(config).next,
+        "final_state": state,
+    }
 
 
 # ==========================================
@@ -270,15 +341,30 @@ def run_level_1_tests() -> None:
     intr_list = paused_res.get("__interrupt__")
     assert intr_list and len(intr_list) == 1, "HIGH 风险必须触发 interrupt！"
     payload = intr_list[0].value
-    for k in ("ticket_id", "chip", "param_name", "proposed_value", "risk_level", "prompt"):
+    for k in (
+        "ticket_id",
+        "chip",
+        "param_name",
+        "proposed_value",
+        "risk_level",
+        "prompt",
+    ):
         assert k in payload, f"interrupt payload 缺少字段 '{k}': {payload}"
 
     res_approved = app.invoke(
-        Command(resume={"approved": True, "override_value": 6.2, "comment": "微调为 6.2 稳妥"}),
+        Command(
+            resume={
+                "approved": True,
+                "override_value": 6.2,
+                "comment": "微调为 6.2 稳妥",
+            }
+        ),
         cfg_high,
     )
     assert res_approved["approval_status"] == "approved"
-    assert res_approved["final_value"] == 6.2, f"应采用 override_value=6.2，实际: {res_approved['final_value']}"
+    assert (
+        res_approved["final_value"] == 6.2
+    ), f"应采用 override_value=6.2，实际: {res_approved['final_value']}"
     assert "6.2" in res_approved["approval_note"]
     assert res_approved["trace"] == ["approval:approved"]
 
@@ -296,7 +382,13 @@ def run_level_1_tests() -> None:
         cfg_rej,
     )
     res_rej = app.invoke(
-        Command(resume={"approved": False, "override_value": None, "comment": "过高易伤细节"}),
+        Command(
+            resume={
+                "approved": False,
+                "override_value": None,
+                "comment": "过高易伤细节",
+            }
+        ),
         cfg_rej,
     )
     assert res_rej["approval_status"] == "rejected"
@@ -315,7 +407,13 @@ def run_level_2_tests() -> None:
 
     # 用最小调用核实路由分流
     res_low = app.invoke(
-        {"ticket_id": "T-L2-1", "chip": "SA8155", "param_name": "AWB_OFFSET", "proposed_value": 1.1, "trace": []},
+        {
+            "ticket_id": "T-L2-1",
+            "chip": "SA8155",
+            "param_name": "AWB_OFFSET",
+            "proposed_value": 1.1,
+            "trace": [],
+        },
         {"configurable": {"thread_id": "lvl2-low"}},
     )
     assert res_low["applied"] is True and "已生效" in res_low["result_summary"]
@@ -332,8 +430,18 @@ def run_level_3_tests() -> None:
     out_a = run_hitl_workflow(
         app,
         thread_id="thread-a-low",
-        initial_state={"ticket_id": "ISP-201", "chip": "SA8155", "param_name": "CCM_SAT", "proposed_value": 1.08, "trace": []},
-        human_decision={"approved": False, "override_value": None, "comment": "不应被用到"},
+        initial_state={
+            "ticket_id": "ISP-201",
+            "chip": "SA8155",
+            "param_name": "CCM_SAT",
+            "proposed_value": 1.08,
+            "trace": [],
+        },
+        human_decision={
+            "approved": False,
+            "override_value": None,
+            "comment": "不应被用到",
+        },
     )
     assert out_a["paused"] is False and out_a["interrupt_payload"] is None
     assert out_a["next_nodes"] == ()
@@ -343,10 +451,23 @@ def run_level_3_tests() -> None:
     out_b = run_hitl_workflow(
         app,
         thread_id="thread-b-override",
-        initial_state={"ticket_id": "ISP-202", "chip": "SA8295", "param_name": "FGF_HALO_SUPPRESS", "proposed_value": 8.0, "trace": []},
-        human_decision={"approved": True, "override_value": 5.5, "comment": "实测 5.5 兼顾抑光晕与锐度"},
+        initial_state={
+            "ticket_id": "ISP-202",
+            "chip": "SA8295",
+            "param_name": "FGF_HALO_SUPPRESS",
+            "proposed_value": 8.0,
+            "trace": [],
+        },
+        human_decision={
+            "approved": True,
+            "override_value": 5.5,
+            "comment": "实测 5.5 兼顾抑光晕与锐度",
+        },
     )
-    assert out_b["paused"] is True and out_b["interrupt_payload"]["param_name"] == "FGF_HALO_SUPPRESS"
+    assert (
+        out_b["paused"] is True
+        and out_b["interrupt_payload"]["param_name"] == "FGF_HALO_SUPPRESS"
+    )
     assert out_b["next_nodes"] == ()
     assert out_b["final_state"]["applied"] is True
     assert out_b["final_state"]["final_value"] == 5.5
@@ -355,8 +476,18 @@ def run_level_3_tests() -> None:
     out_c = run_hitl_workflow(
         app,
         thread_id="thread-c-reject",
-        initial_state={"ticket_id": "ISP-203", "chip": "SM8650", "param_name": "TMC_STRENGTH", "proposed_value": 9.5, "trace": []},
-        human_decision={"approved": False, "override_value": None, "comment": "夜间高光易发灰，驳回"},
+        initial_state={
+            "ticket_id": "ISP-203",
+            "chip": "SM8650",
+            "param_name": "TMC_STRENGTH",
+            "proposed_value": 9.5,
+            "trace": [],
+        },
+        human_decision={
+            "approved": False,
+            "override_value": None,
+            "comment": "夜间高光易发灰，驳回",
+        },
     )
     assert out_c["paused"] is True
     assert out_c["next_nodes"] == ()
@@ -367,22 +498,42 @@ def run_level_3_tests() -> None:
     paused_d1 = run_hitl_workflow(
         app,
         thread_id="thread-d1",
-        initial_state={"ticket_id": "ISP-204", "chip": "SA8155", "param_name": "FGF_RING_GAIN", "proposed_value": 7.2, "trace": []},
+        initial_state={
+            "ticket_id": "ISP-204",
+            "chip": "SA8155",
+            "param_name": "FGF_RING_GAIN",
+            "proposed_value": 7.2,
+            "trace": [],
+        },
         human_decision=None,
     )
     assert paused_d1["paused"] is True
-    assert paused_d1["next_nodes"] == ("approval",), f"挂起时 next_nodes 应为 ('approval',)，实际: {paused_d1['next_nodes']}"
+    assert paused_d1["next_nodes"] == (
+        "approval",
+    ), f"挂起时 next_nodes 应为 ('approval',)，实际: {paused_d1['next_nodes']}"
 
     done_d2 = run_hitl_workflow(
         app,
         thread_id="thread-d2",
-        initial_state={"ticket_id": "ISP-205", "chip": "SA8295", "param_name": "NR_CHROMA_TH", "proposed_value": 2.0, "trace": []},
+        initial_state={
+            "ticket_id": "ISP-205",
+            "chip": "SA8295",
+            "param_name": "NR_CHROMA_TH",
+            "proposed_value": 2.0,
+            "trace": [],
+        },
         human_decision=None,
     )
     assert done_d2["paused"] is False and done_d2["final_state"]["applied"] is True
 
     resumed_d1 = app.invoke(
-        Command(resume={"approved": True, "override_value": None, "comment": "核查通过，按原值生效"}),
+        Command(
+            resume={
+                "approved": True,
+                "override_value": None,
+                "comment": "核查通过，按原值生效",
+            }
+        ),
         {"configurable": {"thread_id": "thread-d1"}},
     )
     assert app.get_state({"configurable": {"thread_id": "thread-d1"}}).next == ()
@@ -391,11 +542,21 @@ def run_level_3_tests() -> None:
     print("\n--- 四大场景实测汇总 ---")
     print(f"{'场景':<22} {'paused':<8} {'applied':<9} {'final_value':<12} 轨迹")
     print("-" * 96)
-    print(f"{'A: LOW 自动放行':<22} {str(out_a['paused']):<8} {str(out_a['final_state']['applied']):<9} {str(out_a['final_state'].get('final_value')):<12} {' -> '.join(out_a['final_state']['trace'])}")
-    print(f"{'B: HIGH 改值批准':<22} {str(out_b['paused']):<8} {str(out_b['final_state']['applied']):<9} {str(out_b['final_state'].get('final_value')):<12} {' -> '.join(out_b['final_state']['trace'])}")
-    print(f"{'C: HIGH 人工驳回':<22} {str(out_c['paused']):<8} {str(out_c['final_state']['applied']):<9} {str(out_c['final_state'].get('final_value')):<12} {' -> '.join(out_c['final_state']['trace'])}")
-    print(f"{'D: 隔离后恢复 d1':<22} {'True->False':<8} {str(resumed_d1['applied']):<9} {str(resumed_d1.get('final_value')):<12} {' -> '.join(resumed_d1['trace'])}")
-    print("  ✅ 关卡 3 通过！Checkpointer 断点持久化、thread_id 隔离与 HITL 闭环 100% 达标。")
+    print(
+        f"{'A: LOW 自动放行':<22} {str(out_a['paused']):<8} {str(out_a['final_state']['applied']):<9} {str(out_a['final_state'].get('final_value')):<12} {' -> '.join(out_a['final_state']['trace'])}"
+    )
+    print(
+        f"{'B: HIGH 改值批准':<22} {str(out_b['paused']):<8} {str(out_b['final_state']['applied']):<9} {str(out_b['final_state'].get('final_value')):<12} {' -> '.join(out_b['final_state']['trace'])}"
+    )
+    print(
+        f"{'C: HIGH 人工驳回':<22} {str(out_c['paused']):<8} {str(out_c['final_state']['applied']):<9} {str(out_c['final_state'].get('final_value')):<12} {' -> '.join(out_c['final_state']['trace'])}"
+    )
+    print(
+        f"{'D: 隔离后恢复 d1':<22} {'True->False':<8} {str(resumed_d1['applied']):<9} {str(resumed_d1.get('final_value')):<12} {' -> '.join(resumed_d1['trace'])}"
+    )
+    print(
+        "  ✅ 关卡 3 通过！Checkpointer 断点持久化、thread_id 隔离与 HITL 闭环 100% 达标。"
+    )
 
 
 def main() -> None:
@@ -403,7 +564,9 @@ def main() -> None:
         run_level_1_tests()
         run_level_2_tests()
         run_level_3_tests()
-        print("\n🎉 [PASSED]: Day 34 关卡全通！LangGraph Checkpointer 断点恢复与 HITL 人工审批闭环完成！")
+        print(
+            "\n🎉 [PASSED]: Day 34 关卡全通！LangGraph Checkpointer 断点恢复与 HITL 人工审批闭环完成！"
+        )
     except NotImplementedError as e:
         print(f"\n🚧 当前进度停在待实现关卡：{e}")
     except AssertionError as e:

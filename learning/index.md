@@ -36,4 +36,4 @@ flowchart LR
 
 - 📋 [**62 天完整落地路线图**](learning-roadmap.md)
 - 📈 [**学习进度追踪与打卡表**](learning-progress.md)
-- 🗂️ [**下一待打卡任务卡 (Day 34 · LangGraph ③：断点恢复与 HITL)**](learning-cards/Day-34-LangGraph3-断点恢复与HITL.md)
+- 🗂️ [**下一待打卡任务卡 (Day 35 · LangGraph ④：Subgraph 与协作模式)**](learning-cards/Day-35-LangGraph4-Subgraph与协作模式.md)
